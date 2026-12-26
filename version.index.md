@@ -12,6 +12,7 @@
 | `export_presets.cfg` | 第 36 行 | `application/file_version="0.10.0.0"` |
 | `export_presets.cfg` | 第 37 行 | `application/product_version="0.10.0.0"` |
 | `AGENTS.md` | 版本号索引节 | 当前版本与出现位置 |
+| `README.md` | 第 5 行 | `当前版本: 0.10.0` |
 | `version.index.md` | 本文件 | 当前版本与出现位置 |
 
 说明:
