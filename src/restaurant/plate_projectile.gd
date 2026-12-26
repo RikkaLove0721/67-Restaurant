@@ -2,12 +2,17 @@ class_name PlateProjectile
 extends Node3D
 
 ## v0.8.0 服务员二阶段投掷的餐盘: 从服务员手边沿抛物线飞向预判落点, 命中玩家造成伤害, 眩晕与击退.
+## v0.11.0: 餐盘也会误伤路径上的其他 NPC, 命中后由主控让被误伤者仇恨投掷者.
 ## 命中或落地后碎成瓷片并自行 queue_free; 主控在 _process 中移除失效引用.
 
 signal hit_player(damage: float, stun: float, from_pos: Vector3, knock: float)
+signal hit_npc(npc: NpcActor, damage: float, stun: float, from_pos: Vector3, knock: float, thrower: NpcActor)
 
 var active := true
 var player_ref: Node3D
+var thrower_ref: NpcActor = null
+var npc_refs: Array = []
+var _hit_npc: NpcActor = null
 
 var _origin := Vector3.ZERO
 var _start := Vector3.ZERO
@@ -28,8 +33,10 @@ var _light: OmniLight3D
 var _built := false
 
 
-func setup(p_player: Node3D) -> void:
+func setup(p_player: Node3D, p_thrower: NpcActor = null, p_npcs: Array = []) -> void:
 	player_ref = p_player
+	thrower_ref = p_thrower
+	npc_refs = p_npcs
 	_build()
 
 
@@ -123,8 +130,9 @@ func _process(delta: float) -> void:
 		pos.y = lerpf(_start.y, _target.y, u) + _arc * 4.0 * u * (1.0 - u)
 		global_position = pos
 		_spinner.rotation += _spin * delta
-		if _check_hit(pos):
-			_resolve(true)
+		var hit_kind := _check_hit(pos)
+		if hit_kind > 0:
+			_resolve(hit_kind == 1, _hit_npc if hit_kind == 2 else null)
 			return
 		if _t >= 1.0:
 			_resolve(false)
@@ -146,20 +154,37 @@ func _process(delta: float) -> void:
 		queue_free()
 
 
-func _check_hit(pos: Vector3) -> bool:
-	if player_ref == null or not is_instance_valid(player_ref):
-		return false
-	var p: Vector3 = player_ref.global_position
-	var d := Vector2(pos.x - p.x, pos.z - p.z).length()
-	if d > ActorTuning.PLATE_HIT_RADIUS:
-		return false
-	var dy := pos.y - p.y
-	return dy > 0.25 and dy < 1.85
+func _check_hit(pos: Vector3) -> int:
+	## 返回 0 未命中, 1 命中玩家, 2 命中其他 NPC.
+	_hit_npc = null
+	if player_ref != null and is_instance_valid(player_ref):
+		var p: Vector3 = player_ref.global_position
+		var d := Vector2(pos.x - p.x, pos.z - p.z).length()
+		if d <= ActorTuning.PLATE_HIT_RADIUS:
+			var dy := pos.y - p.y
+			if dy > 0.25 and dy < 1.85:
+				return 1
+	for other in npc_refs:
+		if other == null or not is_instance_valid(other) or other == thrower_ref:
+			continue
+		if not (other is NpcActor) or (other as NpcActor).dead:
+			continue
+		var n: Vector3 = other.global_position
+		var nd := Vector2(pos.x - n.x, pos.z - n.z).length()
+		if nd > ActorTuning.PLATE_HIT_RADIUS * 0.95:
+			continue
+		var ndy := pos.y - n.y
+		if ndy > 0.25 and ndy < 1.85:
+			_hit_npc = other
+			return 2
+	return 0
 
 
-func _resolve(hit: bool) -> void:
+func _resolve(hit: bool, npc: NpcActor = null) -> void:
 	_resolved = true
-	if hit and player_ref != null and is_instance_valid(player_ref):
+	if hit and npc != null and is_instance_valid(npc):
+		hit_npc.emit(npc, _damage, _stun, _origin, _knock, thrower_ref)
+	elif hit and player_ref != null and is_instance_valid(player_ref):
 		hit_player.emit(_damage, _stun, _origin, _knock)
 	_shatter()
 	if _plate_node != null:

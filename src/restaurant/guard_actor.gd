@@ -3,8 +3,8 @@ extends NpcActor
 
 ## 餐厅警卫: 复用通模 CharacterModel, 穿警卫套装 (Clothing.GUARD_LOOK), 体型略大于玩家小于狗警卫.
 ## 普通警卫随机 警棍 或 拳套, 概率携带一把暗门钥匙; 大门警卫固定 电棍, 额外携带大门钥匙, 300 血, 负责走到大门处蓄力上锁与解锁.
-## 警戒一档: 追近后先短前摇挥击一次, 再蓄力扣押 (没收道具直接收进警卫自己的背包并原地禁足).
-## 警戒二档: 蓄力扑倒, 命中硬控玩家, 其他警卫被拉高一拥而上.
+## 警戒一档: 追近后先短前摇挥击一次, 之后低概率蓄力扑倒; 警戒二档: 高频蓄力扑倒, 命中硬控玩家, 其他警卫被拉高一拥而上.
+## v0.11.0: 取消扣押, 统一改为带前摇, 冲刺与落地后摇的扑倒; 扑倒也能误伤其他 NPC 并引发仇恨.
 ## 警卫路过会自动拾取地上的违禁物 (武器与钥匙). 所有行为都可被眩晕或离开距离打断.
 
 const WEAPON_BLOCK := {"baton": {"damage": 15.0, "stun": 1.0}, "glove": {"damage": 11.0, "stun": 0.4}, "stun_baton": {"damage": 20.0, "stun": 2.2}}
@@ -19,12 +19,11 @@ var _weapon_stun := 0.8
 var _waypoints: Array = []
 var _wp_i := 0
 var _wait_t := 0.0
-var _state := "idle"  # idle / patrol / chase / windup / custody / pounce_windup / pounce_dash / pounce_pin / duty_walk / duty_charge
+var _state := "idle"  # idle / patrol / chase / windup / pounce_windup / pounce_dash / pounce_settle / pounce_pin / pounce_recover / duty_walk / duty_charge
 var _strike_t := 0.0
-var _custody_t := 0.0
 var _struck_once := false
-# v0.9.1: 扣押概率判定冷却与追击无果计时
-var _custody_roll_cd := 0.0
+# v0.11.0: 一档扑倒概率判定冷却与追击无果计时
+var _pounce_roll_cd := 0.0
 var _pursuit_t := 0.0
 # v0.9.2: 一档刚进入警戒时先停步口头警告, 宽限结束才动手
 var _warn_t := 0.0
@@ -34,8 +33,10 @@ var _base_yaw := 0.0
 # 扑倒
 var _pounce_t := 0.0
 var _pounce_cd := 0.0
+var _pounce_recover_t := 0.0
 var _pounce_dir := Vector3.ZERO
 var _pounce_hit := false
+var _pounce_hit_npcs: Array = []
 var _pin_t := 0.0
 # 堵门职责
 var _block_duty := false
@@ -81,6 +82,19 @@ func setup(p_role: String, waypoints: Array, p_rng: RandomNumberGenerator) -> vo
 
 func is_gate_guard() -> bool:
 	return role == ActorTuning.GUARD_GATE_ROLE
+
+
+func tier2_value() -> float:
+	## v0.13.0: 警卫二阶段阈值提高, 需要更严重的刺激才会进入二档.
+	return ActorTuning.GUARD_TIER2_ALERT
+
+
+func body_radius() -> float:
+	return 0.34 if is_gate_guard() else 0.31
+
+
+func body_weight() -> float:
+	return 1.35 if is_gate_guard() else 1.18
 
 
 func weapon_damage() -> float:
@@ -144,7 +158,7 @@ func debug_force_state(state: String, alert_value: float = 0.0) -> void:
 	charge_kind = ""
 	_block_duty = false
 	_block_timer = 0.0
-	_custody_roll_cd = 0.0
+	_pounce_roll_cd = 0.0
 	_pursuit_t = 0.0
 	_warn_t = 0.0
 	_warned = true
@@ -153,8 +167,6 @@ func debug_force_state(state: String, alert_value: float = 0.0) -> void:
 func charge_progress() -> float:
 	if _state == "windup":
 		return clampf(_strike_t / ActorTuning.GUARD_STRIKE_TIME, 0.0, 1.0)
-	if _state == "custody":
-		return clampf(_custody_t / ActorTuning.GUARD_CUSTODY_TIME, 0.0, 1.0)
 	if _state == "pounce_windup":
 		return clampf(_pounce_t / ActorTuning.GUARD_POUNCE_WINDUP, 0.0, 1.0)
 	if _state == "duty_charge":
@@ -166,6 +178,17 @@ func _process(delta: float) -> void:
 	super._process(delta)
 	if model == null or dead:
 		return
+	if conflict_busy:
+		charge_kind = ""
+		if _state in ["pounce_windup", "pounce_dash", "pounce_settle", "pounce_pin", "pounce_recover"]:
+			_state = "chase"
+			_pounce_t = 0.0
+			_pounce_recover_t = 0.0
+			_pounce_hit = false
+			_pin_t = 0.0
+		return
+	if retaliating:
+		return
 	# 倒地的大门警卫无法继续履行职责, 主控会据此提示改走撞门
 	if stun_timer <= 0.0 and game_ref != null and is_instance_valid(game_ref) and game_ref.has_method("guard_collect_contraband"):
 		_pickup_t -= delta
@@ -174,8 +197,8 @@ func _process(delta: float) -> void:
 			game_ref.guard_collect_contraband(self)
 	if _pounce_cd > 0.0:
 		_pounce_cd = maxf(0.0, _pounce_cd - delta)
-	if _custody_roll_cd > 0.0:
-		_custody_roll_cd = maxf(0.0, _custody_roll_cd - delta)
+	if _pounce_roll_cd > 0.0:
+		_pounce_roll_cd = maxf(0.0, _pounce_roll_cd - delta)
 	if _block_duty:
 		_block_timer = maxf(0.0, _block_timer - delta)
 		if _block_timer <= 0.0:
@@ -184,6 +207,13 @@ func _process(delta: float) -> void:
 			raise_alert_to(ActorTuning.ALERT_TIER1 + 2.0)
 	if stun_timer > 0.0:
 		charge_kind = ""
+		if _state in ["windup", "pounce_windup", "pounce_dash", "pounce_pin", "pounce_recover"]:
+			_state = "chase"
+			_strike_t = 0.0
+			_pounce_t = 0.0
+			_pounce_recover_t = 0.0
+			_pounce_hit = false
+			_pin_t = 0.0
 		return
 	if _duty_action != "":
 		_process_duty(delta)
@@ -218,9 +248,7 @@ func _process_duty(delta: float) -> void:
 		flat.y = 0.0
 		var dist := flat.length()
 		if dist > 0.28:
-			var dir := flat / dist
-			move_step(dir * ActorTuning.DOOR_DUTY_WALK_SPEED * delta)
-			rotation.y = atan2(dir.x, dir.z)
+			nav_step(target, ActorTuning.DOOR_DUTY_WALK_SPEED, delta)
 			model.position.y = 0.0
 			model.set_pose("walk")
 			return
@@ -258,9 +286,7 @@ func _process_patrol(delta: float) -> void:
 		back.y = 0.0
 		var back_dist := back.length()
 		if back_dist > 0.30:
-			var bdir := back / back_dist
-			move_step(bdir * ActorTuning.DOOR_DUTY_WALK_SPEED * delta)
-			rotation.y = atan2(bdir.x, bdir.z)
+			nav_step(post, ActorTuning.DOOR_DUTY_WALK_SPEED, delta)
 			model.position.y = 0.0
 			model.set_pose("walk")
 			return
@@ -285,9 +311,7 @@ func _process_patrol(delta: float) -> void:
 		_wait_t = rng.randf_range(ActorTuning.GUARD_WAYPOINT_WAIT_MIN, ActorTuning.GUARD_WAYPOINT_WAIT_MAX) if rng != null else 2.0
 		model.set_pose("idle")
 		return
-	var dir := flat / dist
-	move_step(dir * ActorTuning.GUARD_PATROL_SPEED * delta)
-	rotation.y = atan2(dir.x, dir.z)
+	nav_step(target, ActorTuning.GUARD_PATROL_SPEED, delta)
 	_bob_t += delta
 	model.position.y = 0.0
 	model.set_pose("walk")
@@ -309,9 +333,7 @@ func _process_alert(delta: float) -> void:
 		var bp := _block_point - global_position
 		bp.y = 0.0
 		if bp.length() > 0.25:
-			var bdir := bp / bp.length()
-			move_step(bdir * ActorTuning.GUARD_CHASE_SPEED * delta)
-			rotation.y = atan2(bdir.x, bdir.z)
+			nav_step(_block_point, ActorTuning.GUARD_CHASE_SPEED, delta)
 			model.position.y = 0.0
 			model.set_pose("run")
 		else:
@@ -347,7 +369,7 @@ func _process_alert(delta: float) -> void:
 			_struck_once = false
 			_pursuit_t = 0.0
 			return
-	if dist > 0.05 and _state != "pounce_pin":
+	if dist > 0.05 and _state != "pounce_pin" and not is_alarm_turning():
 		rotation.y = atan2(dir.x, dir.z)
 	match _state:
 		"windup":
@@ -369,29 +391,8 @@ func _process_alert(delta: float) -> void:
 				strike_player.emit(_weapon_damage, _weapon_stun, global_position, ActorTuning.GUARD_STRIKE_KNOCK)
 				if ActorTuning.GUARD_STRIKE_KNOCK_ITEMS > 0:
 					knocked_items.emit(ActorTuning.GUARD_STRIKE_KNOCK_ITEMS)
-				# 一档挥击后保持一档, 紧接着转入扣押
+				# 挥击后保持一档, 之后按概率转扑倒
 				raise_alert_to(maxf(alert, ActorTuning.ALERT_TIER1 + 4.0))
-				_state = "chase"
-			return
-		"custody":
-			charge_kind = "custody"
-			if dist > ActorTuning.GUARD_CUSTODY_BREAK_RANGE:
-				charge_kind = ""
-				_custody_t = 0.0
-				_state = "chase"
-				return
-			model.position.y = 0.0
-			model.set_pose("reach")
-			_custody_t += delta
-			if _custody_t >= ActorTuning.GUARD_CUSTODY_TIME:
-				charge_kind = ""
-				_custody_t = 0.0
-				_pursuit_t = 0.0
-				_custody_roll_cd = ActorTuning.GUARD_CUSTODY_DECISION_CD
-				custody_player.emit(ActorTuning.GUARD_CUSTODY_CONFISCATE, self)
-				alert = ActorTuning.GUARD_ALERT_AFTER_CUSTODY
-				alert_idle = ActorTuning.ALERT_DECAY_DELAY
-				alert_tier = _tier_for(alert, alert_tier)
 				_state = "chase"
 			return
 		"pounce_windup":
@@ -400,6 +401,7 @@ func _process_alert(delta: float) -> void:
 				charge_kind = ""
 				_pounce_t = 0.0
 				_state = "chase"
+				model.set_pose("idle")
 				return
 			model.position.y = 0.0
 			model.set_pose("raise")
@@ -414,9 +416,9 @@ func _process_alert(delta: float) -> void:
 					dash = dir
 				_pounce_dir = dash.normalized()
 				_pounce_hit = false
+				_pounce_hit_npcs.clear()
 				_state = "pounce_dash"
 				model.set_pose("run")
-				model.play_attack(0.3)
 			return
 		"pounce_dash":
 			charge_kind = ""
@@ -435,10 +437,14 @@ func _process_alert(delta: float) -> void:
 				model.set_pose("reach")
 				pounce_player.emit(self)
 				return
+			# v0.11.0: 冲刺路径上的其他 NPC 也可能被扑倒误伤, 并因此恨上警卫
+			_pounce_hit_other_npcs()
 			if _pounce_t >= ActorTuning.GUARD_POUNCE_DASH_TIME:
 				_pounce_t = 0.0
 				_pounce_cd = ActorTuning.GUARD_POUNCE_COOLDOWN
-				_state = "chase"
+				_pounce_recover_t = 0.0
+				_state = "pounce_recover"
+				model.set_pose("crouch")
 			return
 		"pounce_pin":
 			charge_kind = ""
@@ -452,25 +458,29 @@ func _process_alert(delta: float) -> void:
 			if _pin_t >= ActorTuning.GUARD_POUNCE_PIN_SECONDS or pflat.length() > 2.3:
 				_pin_t = 0.0
 				_pounce_cd = ActorTuning.GUARD_POUNCE_COOLDOWN
+				_pounce_recover_t = 0.0
 				raise_alert_to(ActorTuning.GUARD_POUNCE_ALERT_AFTER)
-				_state = "chase"
+				_state = "pounce_recover"
+				model.set_pose("crouch")
 			return
-	# 二档: 扑倒优先, 近身时高概率转扣押; 一档: 短挥击后转为低概率扣押判定
+		"pounce_recover":
+			# 扑倒后的落地后摇, 不能立即接下一次扑倒或挥击
+			charge_kind = ""
+			model.position.y = 0.0
+			model.set_pose("crouch")
+			_pounce_recover_t += delta
+			if _pounce_recover_t >= ActorTuning.GUARD_POUNCE_RECOVER:
+				_pounce_recover_t = 0.0
+				_state = "chase"
+				model.set_pose("idle")
+			return
+	# v0.11.0: 取消扣押, 二档高频扑倒; 一档挥击一次后低概率扑倒
 	if alert_tier >= 2:
 		if _pounce_cd <= 0.0 and not player_pinned and dist <= ActorTuning.GUARD_POUNCE_RANGE:
-			_state = "pounce_windup"
-			_pounce_t = 0.0
-			charge_kind = "pounce"
-			model.set_pose("raise")
+			_begin_pounce()
 			return
-		if dist > ActorTuning.GUARD_CUSTODY_RANGE and not player_pinned:
+		if dist > ActorTuning.GUARD_STRIKE_RANGE * 0.9 and not player_pinned:
 			_chase_move(target, dist, dir, ActorTuning.GUARD_CHASE_SPEED_T2, delta)
-			return
-		if dist <= ActorTuning.GUARD_CUSTODY_RANGE and not player_pinned and _roll_custody(2):
-			_state = "custody"
-			_custody_t = 0.0
-			charge_kind = "custody"
-			model.set_pose("reach")
 			return
 		model.position.y = 0.0
 		model.set_pose("idle")
@@ -482,26 +492,49 @@ func _process_alert(delta: float) -> void:
 		charge_kind = "strike"
 		model.set_pose("raise")
 		return
-	if dist <= ActorTuning.GUARD_CUSTODY_RANGE and _roll_custody(1):
-		_state = "custody"
-		_custody_t = 0.0
-		charge_kind = "custody"
-		model.set_pose("reach")
+	if dist <= ActorTuning.GUARD_POUNCE_RANGE and _pounce_cd <= 0.0 and not player_pinned and _roll_pounce(1):
+		_begin_pounce()
 		return
 	if dist <= ActorTuning.GUARD_STRIKE_RANGE:
-		# 贴近但本次扣押判定未触发: 原地盯着目标, 冷却后再判定
+		# 贴近但本次扑倒判定未触发: 原地盯着目标, 冷却后再判定
 		model.position.y = 0.0
 		model.set_pose("idle")
 		return
 	_chase_move(target, dist, dir, ActorTuning.GUARD_CHASE_SPEED, delta)
 
 
-func _roll_custody(tier: int) -> bool:
-	## v0.9.1: 扣押概率判定, 一档概率小, 二档概率大; 判定后有冷却避免每帧重掷.
-	if _custody_roll_cd > 0.0:
+func _begin_pounce() -> void:
+	_state = "pounce_windup"
+	_pounce_t = 0.0
+	_pounce_hit = false
+	_pounce_hit_npcs.clear()
+	charge_kind = "pounce"
+	model.position.y = 0.0
+	model.set_pose("raise")
+	if model.has_method("play_pounce"):
+		model.play_pounce(ActorTuning.GUARD_POUNCE_WINDUP + ActorTuning.GUARD_POUNCE_DASH_TIME + ActorTuning.GUARD_POUNCE_RECOVER)
+
+
+func _pounce_hit_other_npcs() -> void:
+	if game_ref == null or not is_instance_valid(game_ref) or not game_ref.has_method("get_all_actors"):
+		return
+	for other in game_ref.get_all_actors():
+		if other == self or not (other is NpcActor) or other.dead or _pounce_hit_npcs.has(other):
+			continue
+		var od: Vector3 = other.global_position - global_position
+		od.y = 0.0
+		if od.length() > ActorTuning.GUARD_POUNCE_HIT_RADIUS:
+			continue
+		_pounce_hit_npcs.append(other)
+		other.take_hit(ActorTuning.GUARD_POUNCE_DAMAGE, ActorTuning.GUARD_POUNCE_PIN_SECONDS * 0.55, global_position, ActorTuning.GUARD_POUNCE_KNOCK * 0.75, false, self)
+
+
+func _roll_pounce(tier: int) -> bool:
+	## v0.11.0: 一档低概率扑倒, 二档由调用处直接触发; 判定带冷却避免每帧重掷.
+	if _pounce_roll_cd > 0.0:
 		return false
-	_custody_roll_cd = ActorTuning.GUARD_CUSTODY_DECISION_CD
-	var chance := ActorTuning.GUARD_TIER2_CUSTODY_CHANCE if tier >= 2 else ActorTuning.GUARD_TIER1_CUSTODY_CHANCE
+	_pounce_roll_cd = ActorTuning.GUARD_POUNCE_DECISION_CD
+	var chance := ActorTuning.GUARD_TIER2_POUNCE_CHANCE if tier >= 2 else ActorTuning.GUARD_TIER1_POUNCE_CHANCE
 	if rng != null:
 		return rng.randf() < chance
 	return chance >= 1.0
@@ -520,26 +553,20 @@ func _chase_move(_target: Node3D, dist: float, dir: Vector3, speed: float, delta
 			goal = Vector3(pp.x, 0.0, pp.z) + pv.normalized() * clampf(pdist * 0.32, 0.7, 1.8)
 		else:
 			goal = intercept_point(speed, ActorTuning.GUARD_LEAD_TIME)
-	var step := goal - global_position
-	step.y = 0.0
-	var step_len := step.length()
-	if step_len > 0.06:
-		var step_dir := step / step_len
-		move_step(step_dir * minf(speed * delta, step_len))
-	else:
-		move_step(dir * speed * delta)
+	nav_step(goal, speed, delta)
 	_bob_t += delta
 	model.position.y = 0.0
 	model.set_pose("run")
 
 
-func _on_hit_react(_from_pos: Vector3, silent: bool, died: bool) -> void:
-	if died or silent:
+func _on_hit_react(_from_pos: Vector3, _silent: bool, died: bool) -> void:
+	if died:
 		return
-	# 被攻击时立刻结束警告宽限转入反击
+	## v0.14.0: 警卫被玩家打不再自动拉高警戒追着不放, 只按通用仇恨回击一次.
 	_warned = true
 	_warn_t = 0.0
-	add_alert(ActorTuning.ALERT_VIOLENCE_SEEN + 6.0)
+	if not retaliating:
+		say("敢动手？", 1.2)
 
 
 func _die() -> void:

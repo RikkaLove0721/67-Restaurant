@@ -60,6 +60,7 @@ func _build() -> void:
 	_build_top_bar()
 	_build_manager_card()
 	_build_guard_card()
+	_build_alert_card()
 	_update_guard_text()
 
 
@@ -182,6 +183,36 @@ func _build_guard_card() -> void:
 	_toggle.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_toggle.pressed.connect(_on_toggle_pressed)
 	row.add_child(_toggle)
+
+
+func _build_alert_card() -> void:
+	## v0.14.0: 底部中间单独列出服务员, 警卫, 狗警卫与店长的警戒值判定规则.
+	var card := _make_card()
+	card.name = "AlertRuleCard"
+	card.anchor_left = 0.5
+	card.anchor_right = 0.5
+	card.anchor_top = 1.0
+	card.anchor_bottom = 1.0
+	card.offset_left = -200.0
+	card.offset_right = 200.0
+	card.offset_top = -144.0
+	card.offset_bottom = CARD_BOTTOM
+	add_child(card)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 2)
+	card.add_child(col)
+	var title := Label.new()
+	title.text = Villains.ALERT_TITLE
+	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	UIStyle.style_label(title, 12, UIStyle.BLUE, 700)
+	col.add_child(title)
+	for line in [Villains.WAITER_ALERT_RULE, Villains.GUARD_ALERT_RULE, Villains.DOG_ALERT_RULE, Villains.MANAGER_ALERT_RULE]:
+		var lbl := Label.new()
+		lbl.text = line
+		lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		UIStyle.style_label(lbl, 10, UIStyle.INK_SOFT)
+		col.add_child(lbl)
 
 
 func _make_card() -> PanelContainer:

@@ -8,7 +8,7 @@ extends NpcActor
 ## 一档监督会按玩家走向提前抢位阻拦, 二档投掷会按玩家速度预判落点并保持投掷距离.
 
 signal placed(table_idx: int, slot: int, kind: String, dish: DishMesh)
-signal throw_plate(from_pos: Vector3, target_pos: Vector3, flight_time: float, damage: float, stun: float, knock: float)
+signal throw_plate(thrower: NpcActor, from_pos: Vector3, target_pos: Vector3, flight_time: float, damage: float, stun: float, knock: float)
 
 const SPEED := 1.9
 const HAND_LOCAL := Vector3(0.0, 1.30, 0.47)
@@ -42,6 +42,17 @@ var _saved_state := "idle"
 var _throwing := false
 var _throw_t := 0.0
 var _throw_cd := 0.0
+var _was_conflict := false
+
+
+func alert_gain_scale() -> float:
+	## v0.13.0: 降低服务员常规警戒提升速度.
+	return ActorTuning.WAITER_ALERT_GAIN_SCALE
+
+
+func tier2_value() -> float:
+	## v0.13.0: 提高服务员二阶段门槛.
+	return ActorTuning.WAITER_TIER2_ALERT
 
 
 func setup(p_room: RestaurantRoom, start_pos: Vector3 = RestaurantRoom.PICKUP) -> void:
@@ -114,6 +125,22 @@ func _process(delta: float) -> void:
 		return
 	if dead:
 		return
+	if conflict_busy:
+		_was_conflict = true
+		_throwing = false
+		_throw_t = 0.0
+		charge_kind = ""
+		model.position.y = 0.0
+		return
+	if retaliating:
+		return
+	if _was_conflict:
+		_was_conflict = false
+		if _state == "walking":
+			_build_path_to_table()
+		elif _state == "returning":
+			_path = room.route_from_table(_table_idx)
+			_path_i = 0
 	if _throw_cd > 0.0:
 		_throw_cd = maxf(0.0, _throw_cd - delta)
 	_sync_alert_mode()
@@ -214,7 +241,7 @@ func _process_alert(delta: float) -> void:
 	_throw_t = 0.0
 	charge_kind = ""
 	if dist < ActorTuning.WAITER_SUPERVISE_NEAR:
-		_alert_walk(-dir, delta)
+		nav_step(global_position - dir * 2.0 + Vector3(0.0, global_position.y, 0.0), ActorTuning.WAITER_ALERT_SPEED, delta)
 		model.set_pose("carry" if _carried != null else "run")
 		return
 	if dist > ActorTuning.WAITER_SUPERVISE_FAR:
@@ -223,7 +250,7 @@ func _process_alert(delta: float) -> void:
 		gd.y = 0.0
 		var gdist := gd.length()
 		if gdist > 0.15:
-			_alert_walk(gd / maxf(gdist, 0.001), delta)
+			nav_step(goal, ActorTuning.WAITER_ALERT_SPEED, delta)
 			model.set_pose("carry" if _carried != null else "run")
 			return
 	model.position.y = 0.0
@@ -238,8 +265,8 @@ func _process_throw(delta: float, dist: float, dir: Vector3) -> void:
 		charge_kind = ""
 		model.position.y = 0.0
 		if dist < ActorTuning.WAITER_THROW_RANGE_MIN:
-			# 被贴脸时后撤拉开距离
-			_alert_walk(-dir, delta)
+			# 被贴脸时沿寻路后撤拉开距离
+			nav_step(global_position - dir * 2.4 + Vector3(0.0, global_position.y, 0.0), ActorTuning.WAITER_ALERT_SPEED, delta)
 			model.set_pose("carry" if _carried != null else "run")
 		else:
 			# 冷却期间侧移卡位, 保持在玩家前路上
@@ -247,7 +274,7 @@ func _process_throw(delta: float, dist: float, dir: Vector3) -> void:
 			var kd := kp - global_position
 			kd.y = 0.0
 			if kd.length() > 0.6:
-				_alert_walk(kd.normalized(), delta)
+				nav_step(kp, ActorTuning.WAITER_ALERT_SPEED, delta)
 				model.set_pose("carry" if _carried != null else "run")
 			else:
 				_rest_pose()
@@ -255,7 +282,7 @@ func _process_throw(delta: float, dist: float, dir: Vector3) -> void:
 	if not _throwing:
 		charge_kind = ""
 		if dist < ActorTuning.WAITER_THROW_RANGE_MIN:
-			_alert_walk(-dir, delta)
+			nav_step(global_position - dir * 2.4 + Vector3(0.0, global_position.y, 0.0), ActorTuning.WAITER_ALERT_SPEED, delta)
 			model.set_pose("carry" if _carried != null else "run")
 			return
 		if dist > ActorTuning.WAITER_THROW_RANGE_MAX:
@@ -263,7 +290,7 @@ func _process_throw(delta: float, dist: float, dir: Vector3) -> void:
 			var id := ip - global_position
 			id.y = 0.0
 			if id.length() > 0.2:
-				_alert_walk(id.normalized(), delta)
+				nav_step(ip, ActorTuning.WAITER_ALERT_SPEED, delta)
 				model.set_pose("carry" if _carried != null else "run")
 			return
 		# 进入投掷距离: 站定抬臂蓄力
@@ -289,7 +316,7 @@ func _process_throw(delta: float, dist: float, dir: Vector3) -> void:
 		tgt.y = 1.05
 		var from := global_position + Vector3(0.0, 1.45, 0.0) + forward_flat() * 0.36
 		throws_done += 1
-		throw_plate.emit(from, tgt, flight, ActorTuning.WAITER_THROW_DAMAGE, ActorTuning.WAITER_THROW_STUN, ActorTuning.WAITER_THROW_KNOCK)
+		throw_plate.emit(self, from, tgt, flight, ActorTuning.WAITER_THROW_DAMAGE, ActorTuning.WAITER_THROW_STUN, ActorTuning.WAITER_THROW_KNOCK)
 		alert = ActorTuning.WAITER_THROW_ALERT_AFTER
 		alert_idle = ActorTuning.ALERT_DECAY_DELAY
 		alert_tier = _tier_for(alert, alert_tier)
@@ -301,12 +328,10 @@ func _alert_walk(dir: Vector3, delta: float) -> void:
 	model.position.y = 0.0
 
 
-func _on_hit_react(_from_pos: Vector3, silent: bool, died: bool) -> void:
-	if died or silent:
+func _on_hit_react(_from_pos: Vector3, _silent: bool, died: bool) -> void:
+	## v0.14.0: 服务员被攻击只触发通用仇恨回击一次, 不因此提升警戒.
+	if died:
 		return
-	add_alert(ActorTuning.ALERT_VIOLENCE_SEEN)
-	if not _alert_mode:
-		_sync_alert_mode()
 
 
 func _start_next() -> void:

@@ -293,12 +293,12 @@ func _run_cli_probe() -> void:
 	await _save_shot(shot_dir, "game_seated.png")
 	var seat_delta: float = await _game.debug_mouse_look(200.0, -40.0)
 	print("[probe] seated mouse yaw delta = %.4f" % seat_delta)
-	# 打包第一道菜到快捷栏 1 格, 再对准剩下的菜拍交互提示, 然后打开背包拍面板
+	# v0.11.0: 食物禁止 F 打包, 调用打包探针只会提示不能打包, 桌面菜品保持不变
 	_game.debug_pack_first_dish()
 	await _settle(2)
 	_game.debug_aim_first_dish()
 	await _settle(6)
-	print("[probe] packed hotbar = %s bag count = %d served = %d" % [_game.debug_hotbar_item_id(), _game.debug_inventory_count(), _game.debug_served_count()])
+	print("[probe] v0110 pack forbidden hotbar = %s bag count = %d served = %d eaten = %d" % [_game.debug_hotbar_item_id(), _game.debug_inventory_count(), _game.debug_served_count(), _game.debug_eaten_count()])
 	await _save_shot(shot_dir, "game_pack.png")
 	_game.debug_open_bag(true)
 	await _settle(6)

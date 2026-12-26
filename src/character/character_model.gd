@@ -13,10 +13,12 @@ const HEIGHT := 1.82
 
 var animate_idle := true
 ## 程序化姿态: idle 待机 / sit 坐姿用餐 / carry 端盘行走 / carry_idle 端盘站立 /
-## walk 走路 / run 跑步 / reach 双手前探 (强行喂饭, 扣押) / raise 抬手蓄势 (挥击前摇)
+## walk 走路 / run 跑步 / reach 双手前探 / raise 抬手蓄势 / crouch 下蹲落地后摇
 var pose := "idle"
+## v0.11.0: 0..1 的壮硕程度, 狗警卫人形态用来加宽胸腔, 手臂与站姿.
+var buff := 0.0
 
-## 一次性动作叠加层: attack 挥击 / hit 受击, 播放期间覆盖基础姿态, 播完自动回到 pose
+## 一次性动作叠加层: attack 挥击 / hit 受击 / pounce 扑倒, 播放期间覆盖基础姿态, 播完自动回到 pose
 var _action := ""
 var _action_t := 0.0
 var _action_dur := 0.0
@@ -65,6 +67,36 @@ func play_hit(duration: float = 0.36) -> void:
 	_action_dur = maxf(0.12, duration)
 
 
+func play_pounce(duration: float = 1.2) -> void:
+	## v0.11.0: 警卫扑倒三段动作: 下蹲蓄力 -> 向前飞扑 -> 落地后摇起身.
+	_action = "pounce"
+	_action_t = 0.0
+	_action_dur = maxf(0.30, duration)
+
+
+func set_buff(value: float) -> void:
+	## v0.11.0: 设置壮硕程度并立刻刷新体块比例, 用于把狗警卫与普通警卫区分开.
+	buff = clampf(value, 0.0, 1.0)
+	_apply_buff()
+
+
+func get_joint(joint_name: String) -> Node3D:
+	match joint_name:
+		"Torso":
+			return _torso
+		"Head":
+			return _head
+		"ArmL":
+			return _arm_l
+		"ArmR":
+			return _arm_r
+		"HandL":
+			return _forearm_l
+		"HandR":
+			return _forearm_r
+	return null
+
+
 func is_playing_action() -> bool:
 	return _action != ""
 
@@ -78,6 +110,8 @@ func _process(delta: float) -> void:
 		var u := clampf(_action_t / _action_dur, 0.0, 1.0)
 		if _action == "attack":
 			_animate_attack(u)
+		elif _action == "pounce":
+			_animate_pounce(u)
 		else:
 			_animate_hit(u)
 		if _action_t >= _action_dur:
@@ -106,6 +140,8 @@ func _process(delta: float) -> void:
 			_animate_reach(_time)
 		"raise":
 			_animate_raise(_time)
+		"crouch":
+			_animate_crouch(_time)
 		_:
 			_animate_stand(_time)
 
@@ -342,6 +378,90 @@ func _animate_hit(u: float) -> void:
 		_foot_r.rotation = Vector3.ZERO
 
 
+func _animate_crouch(t: float) -> void:
+	## 下蹲落地姿态: 髋部下沉, 屈膝, 上身前倾, 双臂垂在身侧微晃.
+	var sway := 0.02 * sin(t * 4.5)
+	if _hips != null:
+		_hips.position.y = 0.72 + 0.008 * sin(t * 3.2)
+		_hips.rotation = Vector3.ZERO
+	if _torso != null:
+		_torso.rotation = Vector3(0.34 + sway, 0.0, 0.0)
+	if _head != null:
+		_head.rotation = Vector3(-0.20, 0.05 * sin(t * 1.3), 0.0)
+	if _arm_l != null and _arm_r != null:
+		_arm_l.rotation = Vector3(-0.42 + sway, 0.0, -0.22)
+		_arm_r.rotation = Vector3(-0.42 - sway, 0.0, 0.22)
+		_forearm_l.rotation.x = -0.58
+		_forearm_r.rotation.x = -0.58
+	if _leg_l != null:
+		_leg_l.rotation = Vector3(-0.72, 0.0, 0.10)
+		_leg_r.rotation = Vector3(-0.72, 0.0, -0.10)
+		_shin_l.rotation = Vector3(1.18, 0.0, 0.0)
+		_shin_r.rotation = Vector3(1.18, 0.0, 0.0)
+		_foot_l.rotation = Vector3(-0.32, 0.0, 0.0)
+		_foot_r.rotation = Vector3(-0.32, 0.0, 0.0)
+
+
+func _animate_pounce(u: float) -> void:
+	## 扑倒: 0..0.30 下蹲蓄力, 0.30..0.56 蹬地飞扑双臂前伸, 0.56..1 落地屈膝后摇起身.
+	var wind := clampf(u / 0.30, 0.0, 1.0)
+	var dash := clampf((u - 0.30) / 0.26, 0.0, 1.0)
+	dash = dash * dash * (3.0 - 2.0 * dash)
+	var rec := clampf((u - 0.56) / 0.44, 0.0, 1.0)
+	rec = rec * rec * (3.0 - 2.0 * rec)
+	var crouch := lerpf(0.0, 1.0, wind)
+	crouch = lerpf(crouch, 0.10, dash)
+	crouch = lerpf(crouch, 1.0, rec)
+	if _hips != null:
+		_hips.position.y = lerpf(1.0, 0.70, crouch)
+		_hips.rotation = Vector3(-0.10 * dash, 0.0, 0.0)
+	var lean := 0.48 * crouch + 0.36 * dash
+	if _torso != null:
+		_torso.rotation = Vector3(lean, 0.0, 0.0)
+	if _head != null:
+		_head.rotation = Vector3(-lean * 0.55, 0.0, 0.0)
+	if _arm_l != null and _arm_r != null:
+		var arm_x := lerpf(0.0, 0.62, wind)
+		arm_x = lerpf(arm_x, -1.62, dash)
+		arm_x = lerpf(arm_x, -0.38, rec)
+		_arm_l.rotation = Vector3(arm_x, 0.0, -0.20 - 0.10 * dash)
+		_arm_r.rotation = Vector3(arm_x, 0.0, 0.20 + 0.10 * dash)
+		_forearm_l.rotation.x = lerpf(-0.20, -0.10, dash) - 0.35 * rec
+		_forearm_r.rotation.x = lerpf(-0.20, -0.10, dash) - 0.35 * rec
+	if _leg_l != null:
+		var leg_back := lerpf(-0.78, 0.50, dash)
+		leg_back = lerpf(leg_back, -0.72, rec)
+		_leg_l.rotation = Vector3(leg_back, 0.0, 0.10)
+		_leg_r.rotation = Vector3(leg_back, 0.0, -0.10)
+		var knee := lerpf(1.24, 0.16, dash)
+		knee = lerpf(knee, 1.18, rec)
+		_shin_l.rotation = Vector3(knee, 0.0, 0.0)
+		_shin_r.rotation = Vector3(knee, 0.0, 0.0)
+		_foot_l.rotation = Vector3(-0.32 * crouch, 0.0, 0.0)
+		_foot_r.rotation = Vector3(-0.32 * crouch, 0.0, 0.0)
+
+
+func _apply_buff() -> void:
+	if _torso != null:
+		_torso.scale = Vector3(1.0 + 0.30 * buff, 1.0 + 0.04 * buff, 1.0 + 0.36 * buff)
+	if _arm_l != null:
+		_arm_l.scale = Vector3(1.0 + 0.34 * buff, 1.0, 1.0 + 0.34 * buff)
+	if _arm_r != null:
+		_arm_r.scale = Vector3(1.0 + 0.34 * buff, 1.0, 1.0 + 0.34 * buff)
+	if _forearm_l != null:
+		_forearm_l.scale = Vector3(1.0 + 0.26 * buff, 1.0, 1.0 + 0.26 * buff)
+	if _forearm_r != null:
+		_forearm_r.scale = Vector3(1.0 + 0.26 * buff, 1.0, 1.0 + 0.26 * buff)
+	if _head != null:
+		_head.scale = Vector3.ONE * (1.0 + 0.05 * buff)
+	if _leg_l != null:
+		_leg_l.position.x = -0.092 * (1.0 + 0.22 * buff)
+		_leg_l.scale = Vector3(1.0 + 0.16 * buff, 1.0, 1.0 + 0.16 * buff)
+	if _leg_r != null:
+		_leg_r.position.x = 0.092 * (1.0 + 0.22 * buff)
+		_leg_r.scale = Vector3(1.0 + 0.16 * buff, 1.0, 1.0 + 0.16 * buff)
+
+
 func _rebuild() -> void:
 	if _body != null:
 		remove_child(_body)
@@ -433,6 +553,7 @@ func _rebuild() -> void:
 	_arm_r.rotation.z = 0.10
 	_forearm_l.rotation.x = -0.08
 	_forearm_r.rotation.x = -0.08
+	_apply_buff()
 
 
 func _build_deco(item: Dictionary) -> void:

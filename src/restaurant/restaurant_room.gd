@@ -96,6 +96,7 @@ var _secret_open := {"west": 0.0, "east": 0.0}
 var _wall_seq := 0
 var _h_walls: Array = []
 var _v_walls: Array = []
+var _npc_blockers: Array = []
 var _post_points: Dictionary = {}
 
 var _static: StaticBody3D
@@ -329,6 +330,227 @@ func obstacle_circles() -> Array:
 	return out
 
 
+func resolve_npc_circle(pos: Vector3, radius: float) -> Vector3:
+	## v0.11.0: 把 NPC 的圆形脚底从墙体, 关着的大门与上锁暗门中推出来, 用于位移与击退碰撞.
+	var p := Vector2(pos.x, pos.z)
+	for _iter in 2:
+		for rect in _npc_blockers:
+			p = _push_out_rect(p, rect, radius)
+		if door_locked and not door_broken:
+			p = _push_out_rect(p, Rect2(3.65, RestaurantRoom.DOOR_CENTER.z - 0.20, 3.68, 0.40), radius)
+		for id in SECRET_DOORS:
+			if not bool(secret_locked.get(id, false)) or bool(secret_broken.get(id, false)):
+				continue
+			var info: Dictionary = SECRET_DOORS[id]
+			var c: Vector3 = info["center"]
+			var w := float(info["width"])
+			p = _push_out_rect(p, Rect2(c.x - w * 0.5, c.z - 0.18, w, 0.36), radius)
+	return Vector3(p.x, pos.y, p.y)
+
+
+# v0.13.0: NPC 寻路导航网格 (0.65m 栅格 A*), 基于 _npc_blockers, 餐桌圆, 上锁大门与暗门实时判定障碍.
+const NAV_CELL := 0.65
+const NAV_MARGIN := 0.30
+const NAV_TABLE_PAD := 0.30
+const NAV_MIN_X := -18.6
+const NAV_MAX_X := 29.6
+const NAV_MIN_Z := -13.6
+const NAV_MAX_Z := 6.4
+const NAV_MAX_SNAP := 6
+
+
+func _nav_blocked(x: float, z: float, margin: float = NAV_MARGIN) -> bool:
+	if x < -18.2 or x > 29.3 or z < -13.3 or z > 6.2:
+		return true
+	var p := Vector2(x, z)
+	for rect in _npc_blockers:
+		if rect.grow(margin).has_point(p):
+			return true
+	if door_locked and not door_broken:
+		if Rect2(3.65, RestaurantRoom.DOOR_CENTER.z - 0.20, 3.68, 0.40).grow(margin).has_point(p):
+			return true
+	for id in SECRET_DOORS:
+		if not bool(secret_locked.get(id, false)) or bool(secret_broken.get(id, false)):
+			continue
+		var info: Dictionary = SECRET_DOORS[id]
+		var c: Vector3 = info["center"]
+		var w := float(info["width"])
+		if Rect2(c.x - w * 0.5, c.z - 0.18, w, 0.36).grow(margin).has_point(p):
+			return true
+	for t in TABLES:
+		var tp: Vector3 = t["pos"]
+		var dx := x - tp.x
+		var dz := z - tp.z
+		var rr := 1.04 + NAV_TABLE_PAD
+		if dx * dx + dz * dz < rr * rr:
+			return true
+	return false
+
+
+func _nav_cell_center(ix: int, iz: int) -> Vector3:
+	return Vector3(NAV_MIN_X + (float(ix) + 0.5) * NAV_CELL, 0.0, NAV_MIN_Z + (float(iz) + 0.5) * NAV_CELL)
+
+
+func _nav_free_cell(from_pos: Vector3) -> Vector2i:
+	var gx := int(floor((from_pos.x - NAV_MIN_X) / NAV_CELL))
+	var gz := int(floor((from_pos.z - NAV_MIN_Z) / NAV_CELL))
+	if not _nav_blocked(_nav_cell_center(gx, gz).x, _nav_cell_center(gx, gz).z):
+		return Vector2i(gx, gz)
+	var best := Vector2i(gx, gz)
+	var best_d := 1e9
+	for r in range(1, NAV_MAX_SNAP + 1):
+		for dz in range(-r, r + 1):
+			for dx in range(-r, r + 1):
+				if absi(dx) != r and absi(dz) != r:
+					continue
+				var c := _nav_cell_center(gx + dx, gz + dz)
+				if _nav_blocked(c.x, c.z):
+					continue
+				var d := Vector2(c.x - from_pos.x, c.z - from_pos.z).length()
+				if d < best_d:
+					best_d = d
+					best = Vector2i(gx + dx, gz + dz)
+		if best_d < 1e8:
+			return best
+	return best
+
+
+func npc_segment_clear(from_pos: Vector3, to_pos: Vector3, margin: float = NAV_MARGIN) -> bool:
+	## 两点之间是否没有墙 / 餐桌阻挡, 可直接直线移动.
+	var flat := Vector3(to_pos.x - from_pos.x, 0.0, to_pos.z - from_pos.z)
+	var dist := flat.length()
+	if dist < 0.05:
+		return true
+	var steps := int(ceil(dist / 0.22))
+	for i in range(1, steps):
+		var t := float(i) / float(steps)
+		var p := from_pos + flat * t
+		if _nav_blocked(p.x, p.z, margin):
+			return false
+	if _nav_blocked(to_pos.x, to_pos.z, margin):
+		return false
+	return true
+
+
+func find_npc_path(from_pos: Vector3, to_pos: Vector3) -> Array:
+	## 返回从 from_pos 到 to_pos 的一组平滑路点; 直线可达时只返回终点.
+	var out: Array = []
+	if npc_segment_clear(from_pos, to_pos):
+		out.append(Vector3(to_pos.x, 0.0, to_pos.z))
+		return out
+	var w := int(ceil((NAV_MAX_X - NAV_MIN_X) / NAV_CELL))
+	var h := int(ceil((NAV_MAX_Z - NAV_MIN_Z) / NAV_CELL))
+	var sc := _nav_free_cell(from_pos)
+	var gc := _nav_free_cell(to_pos)
+	if sc == gc:
+		out.append(Vector3(to_pos.x, 0.0, to_pos.z))
+		return out
+	var open: Array = [sc]
+	var g_score: Dictionary = {sc.y * w + sc.x: 0.0}
+	var came: Dictionary = {}
+	var closed: Dictionary = {}
+	var found := false
+	var guard := 0
+	while not open.is_empty() and guard < 6000:
+		guard += 1
+		var best_i := 0
+		var best_f := 1e12
+		for i in open.size():
+			var c: Vector2i = open[i]
+			var ck: int = c.y * w + c.x
+			var hh := Vector2(c.x - gc.x, c.y - gc.y).length()
+			var f: float = float(g_score.get(ck, 1e9)) + hh
+			if f < best_f:
+				best_f = f
+				best_i = i
+		var cur: Vector2i = open[best_i]
+		open.remove_at(best_i)
+		var ck: int = cur.y * w + cur.x
+		if closed.has(ck):
+			continue
+		closed[ck] = true
+		if cur == gc:
+			found = true
+			break
+		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]:
+			var nb: Vector2i = cur + d
+			if nb.x < 0 or nb.y < 0 or nb.x >= w or nb.y >= h:
+				continue
+			var nk: int = nb.y * w + nb.x
+			if closed.has(nk):
+				continue
+			var nc := _nav_cell_center(nb.x, nb.y)
+			if _nav_blocked(nc.x, nc.z):
+				continue
+			if d.x != 0 and d.y != 0:
+				var a1 := _nav_cell_center(cur.x + d.x, cur.y)
+				var a2 := _nav_cell_center(cur.x, cur.y + d.y)
+				if _nav_blocked(a1.x, a1.z) or _nav_blocked(a2.x, a2.z):
+					continue
+				if _nav_blocked(a1.x, a1.z, NAV_MARGIN * 0.6) or _nav_blocked(a2.x, a2.z, NAV_MARGIN * 0.6):
+					continue
+			var step_cost := 1.4142 if (d.x != 0 and d.y != 0) else 1.0
+			var ng: float = float(g_score.get(ck, 0.0)) + step_cost
+			if ng < float(g_score.get(nk, 1e9)):
+				g_score[nk] = ng
+				came[nk] = ck
+				open.append(nb)
+	if not found:
+		out.append(Vector3(to_pos.x, 0.0, to_pos.z))
+		return out
+	var cells: Array = []
+	var trace: int = gc.y * w + gc.x
+	var trace_guard := 0
+	while trace != sc.y * w + sc.x and came.has(trace) and trace_guard < 3000:
+		trace_guard += 1
+		var tx := trace % w
+		var tz := int(trace / w)
+		cells.append(_nav_cell_center(tx, tz))
+		trace = int(came[trace])
+	cells.append(Vector3(from_pos.x, 0.0, from_pos.z))
+	cells.reverse()
+	cells.append(Vector3(to_pos.x, 0.0, to_pos.z))
+	# 贪心拉直: 从当前锚点尽量连到最远的可直达路点.
+	var anchor: Vector3 = cells[0]
+	var idx := 1
+	while idx < cells.size():
+		var far := idx
+		for j in range(cells.size() - 1, idx, -1):
+			if npc_segment_clear(anchor, cells[j]):
+				far = j
+				break
+		out.append(cells[far])
+		anchor = cells[far]
+		idx = far + 1
+	return out
+
+
+func _push_out_rect(p: Vector2, rect: Rect2, radius: float) -> Vector2:
+	## 圆与轴对齐矩形的最小分离: 先算最近点, 圆心落在矩形内时沿最短边推出.
+	var closest := Vector2(
+		clampf(p.x, rect.position.x, rect.end.x),
+		clampf(p.y, rect.position.y, rect.end.y)
+	)
+	var delta := p - closest
+	var dist := delta.length()
+	if dist >= radius:
+		return p
+	if dist > 0.0001:
+		return closest + delta / dist * radius
+	var left := p.x - rect.position.x
+	var right := rect.end.x - p.x
+	var top := p.y - rect.position.y
+	var bottom := rect.end.y - p.y
+	var m := minf(minf(left, right), minf(top, bottom))
+	if m == left:
+		return Vector2(rect.position.x - radius, p.y)
+	if m == right:
+		return Vector2(rect.end.x + radius, p.y)
+	if m == top:
+		return Vector2(p.x, rect.position.y - radius)
+	return Vector2(p.x, rect.end.y + radius)
+
+
 func in_rect(zone: Rect2, p: Vector3) -> bool:
 	return zone.has_point(Vector2(p.x, p.z))
 
@@ -550,6 +772,7 @@ func _wall_h(z: float, x1: float, x2: float, openings: Array = [], thickness: fl
 
 
 func _wall_piece_h(cx: float, w: float, z: float, th: float, wood: Material, dark: Material, trim: Material) -> void:
+	_npc_blockers.append(Rect2(cx - w * 0.5, z - th * 0.5, w, th))
 	_box(self, Vector3(w, 1.1, th), Vector3(cx, 0.55, z), wood)
 	_box(self, Vector3(w, 2.5, th), Vector3(cx, 2.35, z), _paper_mat(w))
 	_box(self, Vector3(w, 0.08, th + 0.08), Vector3(cx, 1.12, z), dark)
@@ -586,6 +809,7 @@ func _wall_v(x: float, z1: float, z2: float, openings: Array = [], thickness: fl
 
 
 func _wall_piece_v(cz: float, depth: float, x: float, th: float, wood: Material, dark: Material, trim: Material) -> void:
+	_npc_blockers.append(Rect2(x - th * 0.5, cz - depth * 0.5, th, depth))
 	_box(self, Vector3(th, 1.1, depth), Vector3(x, 0.55, cz), wood)
 	_box(self, Vector3(th, 2.5, depth), Vector3(x, 2.35, cz), _paper_mat(depth))
 	_box(self, Vector3(th + 0.08, 0.08, depth), Vector3(x, 1.12, cz), dark)

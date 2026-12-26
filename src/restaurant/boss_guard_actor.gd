@@ -22,6 +22,65 @@ var _melee_cd := 0.0
 var _bite_cd := 0.0
 var _move_anim_t := 0.0
 var _line_cd := 0.0
+var target_npc: NpcActor = null
+## v0.14.0: 狗警卫只追超时队列里的目标, 不再把玩家当作默认目标来回切换.
+var _target_is_player := false
+var _has_attack_target := false
+
+
+func set_priority_target(npc: NpcActor) -> void:
+	## 锁定食客目标 (兼容旧探针); 显式锁定玩家用 set_player_target().
+	if npc == null:
+		clear_attack_target()
+		return
+	_has_attack_target = true
+	_target_is_player = false
+	if npc == target_npc:
+		return
+	target_npc = npc
+	_state = "chase"
+	_phase_t = 0.0
+	charge_kind = ""
+	nav_reset()
+
+
+func set_player_target() -> void:
+	_has_attack_target = true
+	_target_is_player = true
+	if target_npc != null:
+		target_npc = null
+		_state = "chase"
+		_phase_t = 0.0
+		charge_kind = ""
+		nav_reset()
+
+
+func clear_attack_target() -> void:
+	_has_attack_target = false
+	_target_is_player = false
+	target_npc = null
+	_state = "chase"
+	_phase_t = 0.0
+	charge_kind = ""
+	nav_reset()
+
+
+func has_priority_target() -> bool:
+	return target_npc != null and is_instance_valid(target_npc) and not target_npc.dead
+
+
+func has_attack_target() -> bool:
+	if _target_is_player:
+		return player_ref != null and is_instance_valid(player_ref)
+	return has_priority_target()
+
+
+func _hit_target(damage: float, stun: float, knock: float) -> void:
+	## 对当前目标造成攻击: 目标为食客时直接结算 NPC 受击, 否则攻击玩家.
+	if has_priority_target():
+		target_npc.take_hit(damage, stun, global_position, knock, false, self)
+	elif _target_is_player:
+		strike_player.emit(damage, stun, global_position, knock)
 
 
 func setup(p_rng: RandomNumberGenerator) -> void:
@@ -41,7 +100,15 @@ func setup(p_rng: RandomNumberGenerator) -> void:
 	rotation_degrees.y = HOME_YAW
 
 
-func provoke_boss(value: float = ActorTuning.DOG_BOSS_ENGAGE_ALERT, line: String = "有人想逃单？把门封死，我来处理！") -> void:
+func body_radius() -> float:
+	return 0.50 if form == Villains.GUARD_FORM_DOG else 0.42
+
+
+func body_weight() -> float:
+	return 2.4
+
+
+func provoke_boss(value: float = ActorTuning.DOG_BOSS_ENGAGE_ALERT, line: String = "") -> void:
 	if dead:
 		return
 	var first := not engaged
@@ -50,6 +117,15 @@ func provoke_boss(value: float = ActorTuning.DOG_BOSS_ENGAGE_ALERT, line: String
 	if first and line != "":
 		say(line, 2.6)
 	boss_provoked.emit(self)
+
+
+func set_engaged(value: bool) -> void:
+	engaged = value
+	if not value:
+		charge_kind = ""
+		_state = "chase"
+		_phase_t = 0.0
+		nav_reset()
 
 
 func force_dog_form() -> void:
@@ -78,6 +154,11 @@ func force_human_form() -> void:
 func _process(delta: float) -> void:
 	super._process(delta)
 	if model == null or dead:
+		return
+	if conflict_busy:
+		charge_kind = ""
+		return
+	if retaliating:
 		return
 	if _shoot_cd > 0.0:
 		_shoot_cd = maxf(0.0, _shoot_cd - delta)
@@ -151,8 +232,9 @@ func _process_human(delta: float) -> void:
 			return
 		if _phase_t >= ActorTuning.DOG_BOSS_MELEE_WINDUP:
 			if dist <= ActorTuning.DOG_BOSS_MELEE_RANGE:
-				strike_player.emit(ActorTuning.DOG_BOSS_MELEE_DAMAGE, ActorTuning.DOG_BOSS_MELEE_STUN, global_position, ActorTuning.DOG_BOSS_MELEE_KNOCK)
-				knocked_items.emit(1)
+				_hit_target(ActorTuning.DOG_BOSS_MELEE_DAMAGE, ActorTuning.DOG_BOSS_MELEE_STUN, ActorTuning.DOG_BOSS_MELEE_KNOCK)
+				if not has_priority_target():
+					knocked_items.emit(1)
 			model.play_attack(0.28)
 			_melee_cd = 0.95
 			_state = "chase"
@@ -173,7 +255,7 @@ func _process_human(delta: float) -> void:
 			_line_cd = 4.0
 			say("别跑！", 1.4)
 		return
-	var goal := intercept_point(ActorTuning.DOG_BOSS_HUMAN_SPEED, 1.0)
+	var goal := _chase_goal(ActorTuning.DOG_BOSS_HUMAN_SPEED, 1.0)
 	if _move_boss(goal, ActorTuning.DOG_BOSS_HUMAN_SPEED, delta):
 		model.set_pose("run")
 	else:
@@ -201,7 +283,7 @@ func _process_dog(delta: float) -> void:
 			return
 		if _phase_t >= ActorTuning.DOG_BOSS_BITE_WINDUP:
 			if dist <= ActorTuning.DOG_BOSS_BITE_RANGE + 0.35:
-				strike_player.emit(ActorTuning.DOG_BOSS_BITE_DAMAGE, ActorTuning.DOG_BOSS_BITE_STUN, global_position, ActorTuning.DOG_BOSS_BITE_KNOCK)
+				_hit_target(ActorTuning.DOG_BOSS_BITE_DAMAGE, ActorTuning.DOG_BOSS_BITE_STUN, ActorTuning.DOG_BOSS_BITE_KNOCK)
 			model.play_attack(0.22)
 			_bite_cd = ActorTuning.DOG_BOSS_BITE_COOLDOWN
 			_state = "chase"
@@ -217,7 +299,7 @@ func _process_dog(delta: float) -> void:
 				_line_cd = 1.8
 				say("汪！", 1.1)
 			return
-		var goal := intercept_point(ActorTuning.DOG_BOSS_DOG_SPEED, 1.2)
+		var goal := _chase_goal(ActorTuning.DOG_BOSS_DOG_SPEED, 1.2)
 		_move_boss(goal, ActorTuning.DOG_BOSS_DOG_SPEED, delta)
 		model.set_pose("run")
 	else:
@@ -241,19 +323,13 @@ func _face_flat(flat: Vector3) -> void:
 
 
 func _move_boss(goal: Vector3, speed: float, delta: float) -> bool:
+	## v0.13.0: 走餐厅导航路点, 避免出警卫室或追人时卡墙.
 	var flat_goal := Vector3(goal.x, 0.0, goal.z)
-	var here2 := Vector2(global_position.x, global_position.z)
-	var goal2 := Vector2(flat_goal.x, flat_goal.z)
-	if RestaurantRoom.ZONE_GUARD_ROOM.has_point(here2) and not RestaurantRoom.ZONE_GUARD_ROOM.has_point(goal2):
-		flat_goal = GUARD_ROOM_EXIT
 	var flat := Vector3(flat_goal.x - global_position.x, 0.0, flat_goal.z - global_position.z)
 	var d := flat.length()
 	if d < 0.08:
 		return false
-	var dir := flat / d
-	var step := minf(speed * delta, d)
-	move_step(dir * step)
-	_face_flat(dir)
+	nav_step(flat_goal, speed, delta)
 	return true
 
 
@@ -287,15 +363,26 @@ func _fire_pistol() -> void:
 		_shoot_cd = ActorTuning.DOG_BOSS_SHOOT_COOLDOWN
 		_melee_cd = maxf(_melee_cd, 0.35)
 		if dist <= ActorTuning.DOG_BOSS_SHOOT_RANGE * 1.05:
-			strike_player.emit(ActorTuning.DOG_BOSS_PISTOL_DAMAGE, ActorTuning.DOG_BOSS_PISTOL_STUN, global_position, ActorTuning.DOG_BOSS_PISTOL_KNOCK)
+			_hit_target(ActorTuning.DOG_BOSS_PISTOL_DAMAGE, ActorTuning.DOG_BOSS_PISTOL_STUN, ActorTuning.DOG_BOSS_PISTOL_KNOCK)
 		return
 
 
+func _chase_goal(speed: float, lead: float) -> Vector3:
+	## v0.14.0: 锁定食客时朝食客位置寻路, 只有目标是玩家时才按玩家速度预判拦截, 修复索敌与追击方向错位.
+	if has_priority_target():
+		var tp: Vector3 = target_npc.global_position
+		return Vector3(tp.x, 0.0, tp.z)
+	return intercept_point(speed, lead)
+
+
 func _target_pos() -> Vector3:
-	if player_ref == null or not is_instance_valid(player_ref):
-		return Vector3.ZERO
-	var p: Vector3 = player_ref.global_position
-	return Vector3(p.x, 0.0, p.z)
+	if has_priority_target():
+		var tp: Vector3 = target_npc.global_position
+		return Vector3(tp.x, 0.0, tp.z)
+	if _target_is_player and player_ref != null and is_instance_valid(player_ref):
+		var p: Vector3 = player_ref.global_position
+		return Vector3(p.x, 0.0, p.z)
+	return Vector3.ZERO
 
 
 func charge_progress() -> float:
@@ -312,12 +399,7 @@ func charge_progress() -> float:
 func _on_hit_react(_from_pos: Vector3, _silent: bool, died: bool) -> void:
 	if died:
 		return
-	var first := not engaged
-	engaged = true
-	raise_alert_to(maxf(alert, 75.0))
-	if first:
-		say("敢对我动手？", 2.0)
-	boss_provoked.emit(self)
+	## v0.14.0: 被打只触发通用仇恨回击一次, 不再自动进入全图追捕状态.
 	if hp <= ActorTuning.DOG_BOSS_DOG_HP_THRESHOLD:
 		force_dog_form()
 

@@ -6,7 +6,7 @@ config_version=5
 [application]
 
 config/name="67餐厅"
-config/version="0.10.0"
+config/version="0.14.0"
 run/main_scene="res://src/main/app.tscn"
 config/features=PackedStringArray("4.8", "Forward Plus")
 config/icon="res://icon.png"

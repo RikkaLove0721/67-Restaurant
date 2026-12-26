@@ -6,7 +6,7 @@ extends Node3D
 ## 并放大变壮; 狗形态是独立的四足德牧低模, 把同一套制服特征穿在身上.
 ## 形态切换走 set_form(), 后续追捕逻辑只需要驱动根节点移动与朝向.
 
-const HUMAN_SCALE := Vector3(1.22, 1.14, 1.22)
+const HUMAN_SCALE := Vector3(1.28, 1.18, 1.30)
 const DOG_SIDES := 10
 const DOG_TAIL_TILT := 108.0
 
@@ -118,7 +118,45 @@ func _build_human() -> void:
 	_human.scale = HUMAN_SCALE
 	add_child(_human)
 	_human.set_look(Clothing.GUARD_LOOK)
+	_human.set_buff(1.0)
+	_add_human_boss_gear()
 	_human.set_pose(_pose)
+
+
+func _add_human_boss_gear() -> void:
+	## v0.11.0: 狗警卫人形态的专属重装: 加厚胸甲, 大肩甲, 金色肩章与斜挎武装带, 与普通警卫明显区分.
+	var navy := _solid(Color("243b5e"), 0.82)
+	var navy_dark := _solid(Color("17273f"), 0.86)
+	var gold := _solid(Color("e8c04a"), 0.40, 0.45)
+	var gold_dark := _solid(Color("b98b22"), 0.46, 0.40)
+	var torso := _human.get_joint("Torso")
+	var head := _human.get_joint("Head")
+	var arm_l := _human.get_joint("ArmL")
+	var arm_r := _human.get_joint("ArmR")
+	if torso != null:
+		# 重装胸甲与腹部护板
+		_box(torso, Vector3(0.36, 0.24, 0.055), Vector3(0.0, 0.31, 0.142), navy)
+		_box(torso, Vector3(0.30, 0.10, 0.050), Vector3(0.0, 0.12, 0.125), navy_dark)
+		_box(torso, Vector3(0.12, 0.13, 0.030), Vector3(0.0, 0.31, 0.174), gold)
+		_box(torso, Vector3(0.06, 0.07, 0.026), Vector3(0.0, 0.31, 0.192), gold_dark)
+		# 斜挎武装带
+		var strap := _box(torso, Vector3(0.46, 0.055, 0.040), Vector3(0.0, 0.30, 0.165), navy_dark)
+		strap.rotation_degrees = Vector3(0.0, 0.0, 34.0)
+		# 加高护领
+		for sx in [-1.0, 1.0]:
+			var collar := _box(torso, Vector3(0.10, 0.13, 0.045), Vector3(sx * 0.12, 0.47, 0.10), navy)
+			collar.rotation_degrees = Vector3(-8.0, 0.0, -sx * 18.0)
+			_box(torso, Vector3(0.085, 0.024, 0.050), Vector3(sx * 0.19, 0.455, 0.0), gold).rotation_degrees = Vector3(0.0, 0.0, -sx * 16.0)
+	if arm_l != null:
+		_box(arm_l, Vector3(0.19, 0.12, 0.19), Vector3(0.0, -0.015, 0.0), navy)
+		_box(arm_l, Vector3(0.20, 0.036, 0.20), Vector3(0.0, -0.075, 0.0), gold_dark)
+	if arm_r != null:
+		_box(arm_r, Vector3(0.19, 0.12, 0.19), Vector3(0.0, -0.015, 0.0), navy)
+		_box(arm_r, Vector3(0.20, 0.036, 0.20), Vector3(0.0, -0.075, 0.0), gold_dark)
+	if head != null:
+		# 额头小徽记与加厚帽檐装饰, 让正面轮廓更有首领辨识度
+		_box(head, Vector3(0.05, 0.055, 0.028), Vector3(0.0, 0.355, 0.168), gold)
+		_box(head, Vector3(0.028, 0.030, 0.022), Vector3(0.0, 0.355, 0.186), gold_dark)
 
 
 func _build_dog() -> void:
@@ -126,7 +164,8 @@ func _build_dog() -> void:
 	dog_mat.albedo_texture = VillainTexture.build_guard_dog()
 	dog_mat.roughness = 0.78
 	dog_mat.metallic = 0.02
-	dog_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	## v0.14.0: 狗形态各部件相互嵌套, 关闭双面渲染避免内外表面深度冲突造成整只模型闪烁.
+	dog_mat.cull_mode = BaseMaterial3D.CULL_BACK
 	dog_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	var navy := _solid(Color("223a5f"), 0.82)
 	var navy_dark := _solid(Color("182a47"), 0.84)
@@ -301,7 +340,7 @@ func _solid(color: Color, roughness: float = 0.86, metallic: float = 0.02) -> St
 	m.albedo_color = color
 	m.roughness = roughness
 	m.metallic = metallic
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.cull_mode = BaseMaterial3D.CULL_BACK
 	return m
 
 

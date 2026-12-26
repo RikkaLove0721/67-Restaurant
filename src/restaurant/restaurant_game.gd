@@ -1,13 +1,12 @@
 class_name RestaurantGame
 extends Node3D
 
-## 67 餐厅第一人称互动原型 (v0.10.0) 的主控.
-## 流程: 门廊进店 -> 前台登记 (大门警卫走向大门蓄力上锁) -> 去桌边按 E 就座 (东西两侧凳子都可坐) ->
-## 服务员上菜 -> 对准菜按 E 蓄力进食, 或按 F 打包进背包 -> 清盘后到前台按 E 结账 (携带打包食物拉升店长警戒) ->
-## 到安保区找大门警卫交互请他蓄力开门 -> 走出大门通关. 另有 8 个随机外观食客, 4 个跑堂服务员与 6 个警卫 (1 大门 + 5 巡逻).
+## 67 餐厅第一人称互动原型 (v0.11.0) 的主控.
+## 流程: 门廊进店 -> 前台登记 (大门警卫走向大门蓄力上锁, 顶部开始用餐倒计时) -> 去桌边按 E 就座 (东西两侧凳子都可坐) ->
+## 服务员上菜 -> 对准菜按 E 蓄力吃掉 -> 清盘后到前台按 E 结账 -> 到安保区找大门警卫交互请他蓄力开门 -> 走出大门通关.
+## v0.11.0: 食物不能再按 F 打包; 长时间不吃店长会来监督加菜并推进二阶段压击; NPC 有独立倒计时并会按狗警卫逻辑追击/反抗/逃跑.
 ## 交互: E 交互 (吃菜, 就座, 起身, 登记, 结账, 请开门, 用钥匙开暗门) / 隐匿偷窃 / 急迫突击 / 撞门,
-## F 拾取或交换地面道具 / 打包桌上菜, 左键使用手持道具 / 攻击 / 急迫飞扑, 1-3 或滚轮切换快捷栏, B 开关背包.
-## 状态: 生命, 饱食, 体力 (奔跑消耗大, 飞扑消耗 70% 体力); 隐匿偷窃, 急迫突击; 违禁区 / 安保区 / 撞门警戒规则.
+## F 只拾取或交换地面道具, 左键使用手持道具 / 攻击 / 急迫飞扑, 1-3 或滚轮切换快捷栏, B 开关背包.
 
 signal exit_requested
 signal restart_requested
@@ -18,7 +17,7 @@ enum Stage { CHECKIN, FIND_TABLE, DINING, LEAVE, WON }
 const NPC_DINER_COUNT := 8
 const GUARD_COUNT := 6
 const WAITER_COUNT := 4
-const RESTRAIN_SECONDS := ActorTuning.RESTRAIN_SECONDS
+const RESTRAIN_SECONDS := 8.0
 
 ## 玩家这一桌的上菜顺序: 摆盘位 -> 菜品 (烤鸡 3 口, 浓汤 2 口, 沙拉 2 口, 蛋糕 3 口, 合计 10 口)
 const PLAYER_DISHES := [
@@ -80,6 +79,12 @@ var _manager_alert := 0.0
 var _extra_required := 0
 var _no_eat_t := 0.0
 var _no_eat_warned := false
+# v0.11.0: 用餐倒计时与 NPC 连锁冲突
+var _meal_limit := 0.0
+var _meal_left := 0.0
+var _meal_started := false
+var _meal_timeout := false
+var _chaos_toast_cd := 0.0
 var _dog_boss: BossGuardActor = null
 var _manager_boss: ManagerActor = null
 var _dog_escape_t := 0.0
@@ -91,6 +96,14 @@ var _current_target: Dictionary = {}
 var _aimed_entity: Object = null
 var _ambient_timer := 3.5
 var _ambient_served := 0
+var _ambient_queue: Array = []
+## v0.14.0: 狗警卫按超时先后排队的追击队列; 店长二阶段锁定目标与警卫视野发现记录.
+var _dog_overdue_queue: Array = []
+var _manager_lock_npc: NpcActor = null
+var _manager_lock_player := false
+var _restricted_seen: Dictionary = {}
+var _manager_extra_count: Dictionary = {}
+var _debug_hold_boss := false
 
 # v0.6 玩家状态, 潜行偷窃与战斗
 var _hp := ActorTuning.PLAYER_MAX_HP
@@ -165,6 +178,8 @@ var _hotbar_panels: Array = []
 var _hotbar_names: Array = []
 var _hotbar_uses: Array = []
 var _alert_label: Label
+var _timer_panel: PanelContainer
+var _timer_label: Label
 var _boss_panel: PanelContainer
 var _boss_rows: Dictionary = {}
 var _backpack_ui: BackpackUI
@@ -251,7 +266,8 @@ func _build_npcs() -> void:
 		_register_actor(actor)
 		_diners.append({"actor": actor, "table": ti, "side": side, "look": looks[i], "items": items})
 		var slot := 0 if side == "west" else 5
-		_spawn_static_dish(ti, slot, str(initial_kinds[i % initial_kinds.size()]))
+		var meal := _spawn_static_dish(ti, slot, str(initial_kinds[i % initial_kinds.size()]))
+		actor.assign_meal(meal)
 
 	# 前台接待员: 站在前台后面, 面向大门
 	var host := CharacterModel.new()
@@ -263,7 +279,6 @@ func _build_npcs() -> void:
 
 	# 四位服务员: A 专门给玩家这桌上菜, B/C/D 在食客桌之间跑堂补菜 (B/C 负责餐区 B, D 负责餐区 A)
 	_waiter_a = _make_waiter("WaiterA", RestaurantRoom.PICKUP, true)
-	_waiter_a.placed.connect(_on_waiter_placed)
 	_waiter_b = _make_waiter("WaiterB", RestaurantRoom.PICKUP_B, false)
 	_waiter_b.dish_glow = false
 	_waiter_c = _make_waiter("WaiterC", RestaurantRoom.PICKUP_B, false)
@@ -283,15 +298,14 @@ func _build_bosses() -> void:
 	_dog_boss.setup(_rng)
 	_register_actor(_dog_boss)
 	_dog_boss.form_changed.connect(_on_dog_boss_form_changed)
-	_dog_boss.boss_provoked.connect(_on_boss_provoked)
 	_manager_boss = ManagerActor.new()
 	_manager_boss.name = "BossManager"
 	add_child(_manager_boss)
 	_manager_boss.setup()
 	_register_actor(_manager_boss)
 	_manager_boss.force_feed.connect(_on_manager_force_feed)
+	_manager_boss.feed_random_requested.connect(_on_manager_feed_random)
 	_manager_boss.slam_attack.connect(_on_manager_slam)
-	_manager_boss.boss_provoked.connect(_on_boss_provoked)
 
 
 func _make_waiter(node_name: String, start_pos: Vector3, with_glow: bool) -> WaiterActor:
@@ -302,6 +316,7 @@ func _make_waiter(node_name: String, start_pos: Vector3, with_glow: bool) -> Wai
 	w.setup(room, start_pos)
 	w.inventory = Inventory.new()
 	w.inventory.add_instance(Items.random_diner_items(_rng, 1)[0])
+	w.placed.connect(_on_waiter_placed)
 	_register_actor(w)
 	_waiters.append(w)
 	return w
@@ -366,7 +381,6 @@ func _register_actor(actor: NpcActor) -> void:
 	actor.game_ref = self
 	actor.strike_player.connect(_on_npc_strike_player)
 	actor.knocked_items.connect(_on_npc_knocked_items)
-	actor.custody_player.connect(_on_npc_custody_player)
 	actor.pounce_player.connect(_on_npc_pounce_player)
 	if actor is WaiterActor:
 		(actor as WaiterActor).throw_plate.connect(_on_waiter_throw_plate)
@@ -395,10 +409,11 @@ func _diner_actors() -> Array:
 	return list
 
 
-func _spawn_static_dish(table_idx: int, slot: int, kind: String) -> void:
+func _spawn_static_dish(table_idx: int, slot: int, kind: String) -> DishMesh:
 	var dish := DishMesh.make(kind, false)
 	room.dishes_root.add_child(dish)
 	dish.global_position = room.slot_position(table_idx, slot)
+	return dish
 
 
 # ---------------------------------------------------------------- 流程
@@ -425,7 +440,94 @@ func _do_checkin() -> void:
 	_waiter_a.wait_for_seat = true
 	for entry in PLAYER_DISHES:
 		_waiter_a.deliver(_assigned_idx, int(entry["slot"]), str(entry["kind"]))
+	# v0.11.0: 登记即游戏开始, 玩家与全部普通 NPC 同时开始随机用餐倒计时
+	_start_meal_timers()
 	_update_objective()
+
+
+func _start_meal_timers() -> void:
+	_meal_limit = _rng.randf_range(ActorTuning.MEAL_LIMIT_MIN, ActorTuning.MEAL_LIMIT_MAX)
+	_meal_left = _meal_limit
+	_meal_started = true
+	_meal_timeout = false
+	for a in _actors:
+		if not is_instance_valid(a):
+			continue
+		if _is_boss_actor(a):
+			continue
+		var npc: NpcActor = a
+		npc.meal_limit = _rng.randf_range(ActorTuning.MEAL_LIMIT_MIN, ActorTuning.MEAL_LIMIT_MAX)
+		npc.meal_left = npc.meal_limit
+		npc.overdue = false
+		npc.conflict_active = false
+		npc.conflict_target = null
+		npc.conflict_fleeing = false
+		if npc is DinerActor:
+			## v0.12.0: 每位食客按随机初始饱食开始吃自己面前的菜, 很快吃不下并留下剩菜.
+			var d: DinerActor = npc
+			d.staff_alert = 0.0
+			d.staff_alert_idle = 0.0
+			d.staff_alert_tier = 0
+			d.confront_cd = 0.0
+			d.begin_meal(
+				_rng.randf_range(ActorTuning.DINER_HUNGER_START_MIN, ActorTuning.DINER_HUNGER_START_MAX),
+				_rng.randf_range(ActorTuning.DINER_FIRST_BITE_DELAY, ActorTuning.DINER_FIRST_BITE_DELAY + 2.4)
+			)
+	# v0.13.0: 其他食客桌也大量补菜, 桌序, 菜品与摆盘位全部随机.
+	_ambient_queue.clear()
+	var all_kinds := ["soup", "drink", "cake", "roast", "salad", "steak"]
+	for i in _npc_tables.size():
+		var ti := int(_npc_tables[i])
+		var side := "west"
+		for entry in _diners:
+			if int(entry.get("table", -1)) == ti:
+				side = str(entry.get("side", "west"))
+				break
+		var init_slot := 0 if side == "west" else 5
+		var free_slots: Array = []
+		for s in 6:
+			if s != init_slot:
+				free_slots.append(s)
+		for r in range(int(ActorTuning.AMBIENT_EXTRA_PER_TABLE) + 1):
+			for j in range(free_slots.size() - 1, 0, -1):
+				var sj := _rng.randi_range(0, j)
+				var tmp = free_slots[j]
+				free_slots[j] = free_slots[sj]
+				free_slots[sj] = tmp
+			_ambient_queue.append({
+				"table": ti,
+				"slot": int(free_slots[r % free_slots.size()]),
+				"kind": str(all_kinds[_rng.randi_range(0, all_kinds.size() - 1)]),
+				"side": side,
+			})
+	for j in range(_ambient_queue.size() - 1, 0, -1):
+		var k := _rng.randi_range(0, j)
+		var tmp2 = _ambient_queue[j]
+		_ambient_queue[j] = _ambient_queue[k]
+		_ambient_queue[k] = tmp2
+	_ambient_served = 0
+	_ambient_timer = 3.0
+	_dog_overdue_queue.clear()
+	_restricted_seen.clear()
+	_manager_extra_count.clear()
+	_manager_lock_npc = null
+	_manager_lock_player = false
+	if _dog_boss != null and is_instance_valid(_dog_boss):
+		_dog_boss.clear_attack_target()
+		_dog_boss.set_engaged(false)
+		_dog_boss.alert = 0.0
+		_dog_boss.alert_tier = 0
+	if _manager_boss != null and is_instance_valid(_manager_boss) and not _manager_boss.dead:
+		_manager_boss.clear_phase2_target()
+		_manager_boss.engage_phase(1)
+		_manager_alert = maxf(_manager_alert, ActorTuning.MANAGER_PHASE1_ALERT)
+	if _timer_panel != null:
+		_timer_panel.visible = true
+	_update_timer_label()
+
+
+func _is_boss_actor(a) -> bool:
+	return a is BossGuardActor or a is ManagerActor
 
 
 func _on_door_duty_done(action: String) -> void:
@@ -452,7 +554,7 @@ func _all_served() -> bool:
 
 
 func _table_cleared() -> bool:
-	return _all_served() and _eaten_count + _packed_count >= _required_dish_count()
+	return _all_served() and _eaten_count >= _required_dish_count()
 
 
 func _do_sit(side: String = "west") -> void:
@@ -476,6 +578,10 @@ func _do_sit(side: String = "west") -> void:
 
 func _on_waiter_placed(table_idx: int, slot: int, kind: String, dish: DishMesh) -> void:
 	if table_idx != _assigned_idx:
+		## v0.13.0: 跑堂补上的其他食客菜也进入该食客的待吃队列.
+		var td := _diner_at_table(table_idx)
+		if td != null and is_instance_valid(td):
+			td.add_extra_meal(dish)
 		return
 	dish.set_meta("slot", slot)
 	_served_slots[slot] = true
@@ -485,6 +591,17 @@ func _on_waiter_placed(table_idx: int, slot: int, kind: String, dish: DishMesh) 
 	if _all_served():
 		room.set_sign("菜已上齐", "吃完后到前台结账")
 	_update_objective()
+
+
+func _relieve_manager_alert() -> void:
+	## 保留每口降低店长警戒的反馈; 店长阶段警戒不会低于当前阶段基线.
+	var floor_v := 0.0
+	if _manager_boss != null and is_instance_valid(_manager_boss) and not _manager_boss.dead:
+		if _manager_boss.phase >= 2:
+			floor_v = ActorTuning.MANAGER_PHASE2_ALERT
+		elif _manager_boss.phase >= 1:
+			floor_v = ActorTuning.MANAGER_PHASE1_ALERT
+	_manager_alert = maxf(floor_v, _manager_alert - ActorTuning.MANAGER_EAT_ALERT_RELIEF)
 
 
 # ---------------------------------------------------------------- 进食 (v0.9 蓄力行为)
@@ -581,7 +698,7 @@ func _update_eat(delta: float) -> void:
 
 
 func _apply_bite(dish: DishMesh) -> void:
-	## 完成一口: 口数减少, 饱食大幅增加 (溢出转伤害), 清盘后检查是否整桌清空.
+	## 完成一口: 口数减少, 饱食大幅增加 (溢出转伤害), 同时瞬间压低一部分店长警戒.
 	if dish == null or not is_instance_valid(dish) or dish.bites <= 0:
 		return
 	var remaining := dish.eat_bite()
@@ -589,6 +706,7 @@ func _apply_bite(dish: DishMesh) -> void:
 	_no_eat_t = 0.0
 	_no_eat_warned = false
 	var overflow_dmg := _apply_hunger_gain()
+	_relieve_manager_alert()
 	var over_txt := "，吃撑溢出 -%d 生命" % int(round(overflow_dmg)) if overflow_dmg > 0.0 else ""
 	if _is_over():
 		return
@@ -611,6 +729,7 @@ func _finish_eat_packed(slot: int) -> void:
 	_no_eat_t = 0.0
 	_no_eat_warned = false
 	var overflow_dmg := _apply_hunger_gain()
+	_relieve_manager_alert()
 	if _is_over():
 		return
 	var over_txt := "，吃撑溢出 -%d 生命" % int(round(overflow_dmg)) if overflow_dmg > 0.0 else ""
@@ -634,7 +753,7 @@ func _finish_dining() -> void:
 		_toast("太棒了，%s 号桌全部清盘！请到前台确认结账" % room.table_number(_assigned_idx), 2.2)
 	else:
 		room.set_sign("桌上已清空", "请到前台确认结账")
-		_toast("吃光 %d 道、打包 %d 道，请到前台确认结账" % [_eaten_count, _packed_count], 2.2)
+		_toast("清空 %d 道菜，请到前台确认结账" % _eaten_count, 2.2)
 	_update_objective()
 
 
@@ -659,7 +778,7 @@ func _do_checkout() -> void:
 		_toast("菜还没上齐，还不能结账", 1.6)
 		return
 	if not _table_cleared():
-		_toast("还没吃完！先把桌上的菜吃完（或打包清盘）再结账", 1.9)
+		_toast("还没吃完！必须把桌上的菜全部吃光才能结账", 1.9)
 		return
 	_checkout_done = true
 	_stage = Stage.LEAVE
@@ -711,6 +830,8 @@ func _win() -> void:
 		_hotbar_wrap.visible = false
 	if _alert_label != null:
 		_alert_label.visible = false
+	if _timer_panel != null:
+		_timer_panel.visible = false
 	if _boss_panel != null:
 		_boss_panel.visible = false
 	if _status_panel != null:
@@ -772,6 +893,8 @@ func _lose(reason: String) -> void:
 		_hotbar_wrap.visible = false
 	if _alert_label != null:
 		_alert_label.visible = false
+	if _timer_panel != null:
+		_timer_panel.visible = false
 	if _boss_panel != null:
 		_boss_panel.visible = false
 	if _status_panel != null:
@@ -871,6 +994,24 @@ func find_interactable() -> Dictionary:
 		if cur != null:
 			prompt = "[ F ]   交换为 %s（当前 %s 丢到脚下）" % [Items.display_name(ent.data), Items.short_name(cur)]
 		best_precise = {"kind": "pickup", "prompt": prompt, "entity": ent}
+	## v0.13.0: 吃完的空餐盘可以按 F 拾取; 被服务员看见会增加警戒.
+	for d in _dishes:
+		if not is_instance_valid(d):
+			continue
+		var plate_dish: DishMesh = d
+		if plate_dish.bites > 0 or bool(plate_dish.get_meta("plate_taken", false)):
+			continue
+		var pcenter: Vector3 = plate_dish.global_position + Vector3(0.0, 0.10, 0.0)
+		var palong := _ray_sphere_area(cam_pos, fwd, pcenter, DISH_AIM_RADIUS, ITEM_REACH)
+		if palong < 0.0 or palong >= best_along:
+			continue
+		best_along = palong
+		best_precise = {
+			"kind": "empty_plate",
+			"prompt": "[ F ]   拾取空餐盘（被服务员看见会增加警戒）",
+			"entity": plate_dish,
+			"dish": plate_dish,
+		}
 	if _seated:
 		for d in _dishes:
 			var dish: DishMesh = d
@@ -881,13 +1022,9 @@ func find_interactable() -> Dictionary:
 			if along < 0.0 or along >= best_along:
 				continue
 			best_along = along
-			var cur = inventory.get_slot(_hotbar_select)
-			var swap_note := ""
-			if cur != null:
-				swap_note = " · 当前 %s 丢到脚下" % Items.short_name(cur)
 			best_precise = {
 				"kind": "dish",
-				"prompt": "[ E ]   吃 %s（剩 %d 口） · [ F ] 打包%s" % [dish.display_name, dish.bites, swap_note],
+				"prompt": "[ E ]   吃 %s（剩 %d 口）" % [dish.display_name, dish.bites],
 				"entity": dish,
 				"dish": dish,
 			}
@@ -1047,10 +1184,7 @@ func _do_ram_door(target: String = "main") -> void:
 	_stamina_delay = ActorTuning.STAMINA_REGEN_DELAY
 	_ram_cd = ActorTuning.DOOR_RAM_COOLDOWN
 	_attack_cd = maxf(_attack_cd, 0.35)
-	# v0.10.0: 频繁破坏店门会拉高店长警戒, 撞大门还会直接惊动狗警卫
-	_manager_alert = minf(MANAGER_ALERT_MAX, _manager_alert + ActorTuning.MANAGER_DOOR_RAM_ALERT)
-	if not is_secret:
-		_provoke_dog_boss(ActorTuning.DOG_BOSS_ENGAGE_ALERT + 5.0)
+	# v0.14.0: 撞门只惊动警卫集结; 店长阶段不再因此推进, 狗警卫只按超时队列出动.
 	var broken := false
 	var center := Vector3(RestaurantRoom.DOOR_CENTER.x, 0.0, RestaurantRoom.DOOR_CENTER.z)
 	var hp_txt := 0
@@ -1136,30 +1270,34 @@ func _do_pickup_or_pack(target: Dictionary) -> void:
 		else:
 			_toast("已拾取 %s（快捷栏 %d）" % [Items.display_name(incoming), slot + 1], 1.5)
 		_after_inventory_change()
-	elif kind == "dish":
-		var dish: DishMesh = target["dish"]
-		if not is_instance_valid(dish) or dish.bites <= 0:
+	elif kind == "empty_plate":
+		## v0.13.0: 拾取空餐盘进快捷栏; 服务员看见会提高警戒并喊话.
+		var pd: DishMesh = target.get("dish", null)
+		if pd == null or not is_instance_valid(pd) or pd.bites > 0 or bool(pd.get_meta("plate_taken", false)):
 			return
-		var dish_kind := dish.kind
-		var dish_name := dish.display_name
-		var bites := dish.bites
-		var packed := Items.packed_food_from_dish(dish_kind, bites)
-		_dishes.erase(dish)
-		_set_aimed_entity(null)
-		dish.queue_free()
-		_packed_count += 1
-		var slot := _hotbar_select
-		var old = inventory.get_slot(slot)
-		inventory.set_slot(slot, packed)
-		if old != null:
-			_spawn_world_item(old, _feet_drop_pos())
-			_toast("已打包 %s（剩 %d 口），%s 掉在脚下" % [dish_name, bites, Items.short_name(old)], 1.9)
-		else:
-			_toast("已打包 %s（剩 %d 口）到快捷栏 %d" % [dish_name, bites, slot + 1], 1.7)
+		pd.set_meta("plate_taken", true)
+		_dishes.erase(pd)
+		pd.queue_free()
+		var plate_inst := Items.make_instance("plate")
+		var old_plate = inventory.get_slot(_hotbar_select)
+		inventory.set_slot(_hotbar_select, plate_inst)
+		if old_plate != null:
+			_spawn_world_item(old_plate, _feet_drop_pos())
 		_after_inventory_change()
-		_update_objective()
-		if _table_cleared():
-			_finish_dining()
+		var seen_by: WaiterActor = null
+		for w in _waiters:
+			if is_instance_valid(w) and not w.dead and _can_see(w, player.global_position):
+				seen_by = w
+				w.add_alert(ActorTuning.EMPTY_PLATE_ALERT)
+				w.say("喂！别随便拿店里的盘子！", 2.2)
+				break
+		if seen_by != null:
+			_toast("捡走空餐盘被服务员看见了，警戒上升！", 1.9)
+		else:
+			_toast("拾取空餐盘（快捷栏 %d）" % (_hotbar_select + 1), 1.5)
+	elif kind == "dish":
+		## v0.11.0: 食物不能再打包带走, 只能按 E 吃掉.
+		_toast("食物不能打包，请按 E 吃掉", 1.4)
 
 
 func _use_current_item() -> void:
@@ -1336,22 +1474,14 @@ func _nearest_guard_to(pos: Vector3) -> GuardActor:
 
 
 func _raise_violence_alert(pos: Vector3, victim: NpcActor, big: bool) -> void:
+	## v0.14.0: 只有视野内看见玩家打人的警卫会提高警戒; 服务员不管打人, 其他食客也不因目睹而涨仇恨.
 	var amount := ActorTuning.ALERT_ASSAULT_SEEN if big else ActorTuning.ALERT_VIOLENCE_SEEN
-	for s in _staff():
-		if not is_instance_valid(s):
+	for g in _guards:
+		if not is_instance_valid(g) or g.dead or g == victim:
 			continue
-		if s == victim:
-			if not s.dead:
-				s.add_alert(amount)
-			continue
-		if _can_see(s, pos):
-			s.add_alert(amount)
-			_shout(s, "有人闹事！")
-	for d in _diner_actors():
-		if d == victim or d.dead:
-			continue
-		if _can_see(d, pos):
-			d.add_hatred(ActorTuning.HATRED_VIOLENCE_SEEN)
+		if _can_see(g, pos):
+			g.add_alert(amount)
+			_shout(g, "有人闹事！")
 
 
 func _begin_steal(npc: NpcActor) -> void:
@@ -1377,14 +1507,32 @@ func _begin_steal(npc: NpcActor) -> void:
 	_prompt_wrap.visible = false
 
 
+func _steal_callout(witness: NpcActor) -> void:
+	## v0.14.0: 偷窃被看见: 目击者喊话并让周围 NPC 回头; 不额外系统提示, 服务员不因普通偷窃涨警戒.
+	if witness == null or not is_instance_valid(witness):
+		return
+	witness.say("抓小偷！有人偷东西！", 2.6)
+	if witness.model != null and witness.model.has_method("play_attack"):
+		witness.model.play_attack(0.28)
+	var center := player.global_position
+	for a in _actors:
+		if not is_instance_valid(a) or a == witness or a == player:
+			continue
+		var n: NpcActor = a
+		if n.dead:
+			continue
+		if n.global_position.distance_to(center) <= ActorTuning.STEAL_CALLOUT_RADIUS:
+			n.alert_turn_to(center, 2.6)
+
+
 func _steal_detected(npc: NpcActor, msg: String) -> void:
+	## v0.14.0: 偷窃被目标或目击者发现: 被偷者仇恨上升并安排回击一次 (所有角色都有仇恨值).
 	_toast(msg, 1.9)
 	if npc != null and is_instance_valid(npc) and not npc.dead:
-		if npc is DinerActor:
-			npc.add_hatred(ActorTuning.HATRED_TRIGGER + 6.0)
-			npc.hatred = maxf(npc.hatred, ActorTuning.HATRED_TRIGGER + 6.0)
-		else:
-			npc.add_alert(ActorTuning.STEAL_ALERT)
+		npc.add_hatred(ActorTuning.HATRED_TRIGGER + 6.0)
+		npc.provoke_retaliation(1)
+		if npc is GuardActor:
+			npc.add_alert(ActorTuning.GUARD_SEE_STEAL_ALERT)
 	_cancel_steal("")
 
 
@@ -1415,8 +1563,11 @@ func _update_steal(delta: float) -> void:
 			if not is_instance_valid(s) or s == npc:
 				continue
 			if _can_see(s, player.global_position):
-				s.add_alert(ActorTuning.STEAL_ALERT_ADD_TRIGGER)
-				_steal_detected(npc, "被%s看见并喊了出来，%s 警觉地回头了！" % [s.display_label, npc.display_label])
+				## v0.14.0: 只有警卫发现偷东西会涨警戒; 服务员只对偷盘子有反应.
+				if s is GuardActor:
+					s.add_alert(ActorTuning.GUARD_SEE_STEAL_ALERT)
+				_steal_callout(s)
+				_steal_detected(npc, "%s 偷东西被 %s 看见了！" % [npc.display_label, s.display_label])
 				return
 	_steal_t += delta
 	if _steal_t >= ActorTuning.STEAL_TIME:
@@ -1447,7 +1598,6 @@ func _finish_steal() -> void:
 		inventory.set_slot(slot, inst)
 		var where := ("快捷栏 %d" % (slot + 1)) if slot < Inventory.HOTBAR_SIZE else "背包"
 		_toast("偷到了 %s（放进%s）" % [Items.display_name(inst), where], 1.9)
-	_manager_alert = minf(MANAGER_ALERT_MAX, _manager_alert + ActorTuning.MANAGER_STEAL_ALERT)
 	_after_inventory_change()
 
 
@@ -1664,19 +1814,9 @@ func _update_modes(delta: float) -> void:
 			_hp = minf(ActorTuning.PLAYER_MAX_HP, _hp + ActorTuning.HUNGER_REGEN_RATE * delta)
 
 
-func _update_door_alert(delta: float) -> void:
-	if _stage != Stage.FIND_TABLE and _stage != Stage.DINING:
-		return
-	# 登记前在门外排队进店属于正常流程, 不算逃跑
-	if _stage == Stage.CHECKIN or _seated or _is_over():
-		return
-	if not room.is_beyond_door_alert(player.global_position):
-		return
-	for s in _staff():
-		s.add_alert(ActorTuning.ALERT_DOOR_ESCAPE_RATE * delta)
-	if _shout_cd <= 0.0:
-		_shout_cd = ActorTuning.SHOUT_COOLDOWN
-		_toast("还没结账就想靠近大门？服务员和警卫都盯上你了！", 2.0)
+func _update_door_alert(_delta: float) -> void:
+	## v0.14.0: 取消靠近大门自动给全体员工涨警戒; 未结账跑出去只由后续玩法与狗警卫超时队列处理.
+	pass
 
 
 func _show_charge(progress: float, text: String, color: Color) -> void:
@@ -1701,43 +1841,7 @@ func _update_charge_ring() -> void:
 	if _eat_active:
 		_show_charge(_eat_t / maxf(_eat_duration, 0.01), "进食中…保持不动", Color("9be08a"))
 		return
-	for a in _actors:
-		if not is_instance_valid(a):
-			continue
-		var npc: NpcActor = a
-		if npc.dead or npc.charge_kind == "":
-			continue
-		var p := npc.charge_progress()
-		if p < 0.0:
-			continue
-		match npc.charge_kind:
-			"throw":
-				_show_charge(p, "服务员投掷餐盘…快躲开或打断", Color("ff9f5a"))
-				return
-			"custody":
-				_show_charge(p, "警卫扣押中…跑开可打断", Color("ff6b5e"))
-				return
-			"strike":
-				_show_charge(p, "警卫挥击！", Color("ff6b5e"))
-				return
-			"pounce":
-				_show_charge(p, "警卫要扑倒了…快跑开！", Color("ff4f42"))
-				return
-			"door_lock":
-				_show_charge(p, "大门警卫正在锁门…", Color("ffd870"))
-				return
-			"door_unlock":
-				_show_charge(p, "大门警卫正在开门…", Color("9be08a"))
-				return
-			"shoot":
-				_show_charge(p, "狗警卫举枪瞄准…快躲到掩体后！", Color("ff6b5e"))
-				return
-			"bite":
-				_show_charge(p, "狗警卫扑上来撕咬！", Color("ff4f42"))
-				return
-			"manager_slam":
-				_show_charge(p, "店长 67餐厅展开…从天压下来！快跑开！", Color("ff4f42"))
-				return
+	# v0.11.0: 他人 (服务员投掷, 警卫扑倒, 大门警卫锁门/开门, 首领蓄力等) 的蓄力不再在玩家视角显示加载条
 	_hide_charge()
 
 
@@ -1811,17 +1915,26 @@ func _on_npc_strike_player(damage: float, stun: float, from_pos: Vector3, knock:
 		_lose("你被餐厅的人打倒在地，被扔出了大门……")
 
 
-func _on_waiter_throw_plate(from_pos: Vector3, target_pos: Vector3, flight_time: float, damage: float, stun: float, knock: float) -> void:
-	## 服务员二阶段蓄力完成, 生成一只沿抛物线飞向预判落点的餐盘.
+func _on_waiter_throw_plate(thrower: NpcActor, from_pos: Vector3, target_pos: Vector3, flight_time: float, damage: float, stun: float, knock: float) -> void:
+	## 服务员二阶段蓄力完成, 生成一只沿抛物线飞向预判落点的餐盘 (可误伤沿途其他 NPC).
 	if _is_over():
 		return
 	var plate := PlateProjectile.new()
 	plate.name = "PlateProjectile"
 	add_child(plate)
-	plate.setup(player)
+	plate.setup(player, thrower, _actors)
 	plate.launch(from_pos, target_pos, flight_time, damage, stun, knock)
 	plate.hit_player.connect(_on_plate_hit_player)
+	plate.hit_npc.connect(_on_plate_hit_npc)
 	_plate_projectiles.append(plate)
+
+
+func _on_plate_hit_npc(npc: NpcActor, damage: float, stun: float, from_pos: Vector3, knock: float, thrower: NpcActor) -> void:
+	## v0.11.0: 餐盘误伤其他角色, 被砸中者会对投掷者产生仇恨/冲突.
+	if _is_over() or npc == null or not is_instance_valid(npc) or npc.dead:
+		return
+	npc.take_hit(damage, stun, from_pos, knock, false, thrower)
+	_notify_chaos()
 
 
 func _on_plate_hit_player(damage: float, stun: float, from_pos: Vector3, knock: float) -> void:
@@ -1844,52 +1957,9 @@ func _on_npc_knocked_items(count: int) -> void:
 		_toast("被警卫打掉了 %s" % Items.display_name(inst), 1.6)
 
 
-func _on_npc_custody_player(confiscate: int, collector: NpcActor = null) -> void:
-	## 警卫扣押: 没收的道具优先收进警卫自己的背包, 背包满了才掉在警卫脚边.
-	if _is_over() or inventory == null:
-		return
-	_cancel_eat("")
-	_cancel_steal("")
-	var lost := 0
-	for i in confiscate:
-		var got: Dictionary = inventory.take_random(_rng)
-		if got.is_empty():
-			break
-		var inst: Dictionary = got["inst"]
-		var stored := false
-		if collector != null and is_instance_valid(collector) and collector.inventory != null:
-			if collector.inventory.add_instance(inst, false) >= 0:
-				stored = true
-		if not stored:
-			var base := collector.global_position if (collector != null and is_instance_valid(collector)) else player.global_position
-			var ang := 0.9 + float(lost) * 1.7
-			var drop := base + Vector3(cos(ang), 0.0, sin(ang)) * 0.42
-			drop.y = 0.02
-			_spawn_world_item(inst, drop)
-		lost += 1
-	_after_inventory_change()
-	var who := collector.display_label if (collector != null and is_instance_valid(collector)) else "警卫"
-	if not _seated:
-		_restrained_timer = RESTRAIN_SECONDS
-		_stun_timer = 0.0
-		player.input_locked = true
-		player.velocity = Vector3.ZERO
-	_toast("被%s扣押！原地禁足 %.0f 秒，没收 %d 件道具" % [who, RESTRAIN_SECONDS, lost], 2.6)
-	# v0.9.1: 扣押得手瞬间震慑周围食客, 大幅降低他们的仇恨值
-	var calm_center := player.global_position
-	if collector != null and is_instance_valid(collector):
-		calm_center = collector.global_position
-	var calmed := 0
-	for d in _diner_actors():
-		if not is_instance_valid(d) or d.dead:
-			continue
-		if d.global_position.distance_to(calm_center) <= ActorTuning.CUSTODY_CALM_RADIUS:
-			d.reduce_hatred(ActorTuning.CUSTODY_CALM_HATRED)
-			calmed += 1
-	if collector != null and is_instance_valid(collector) and not collector.dead:
-		collector.say("都安静点！谁再闹事下一个就扣押谁！", 2.4)
-	if calmed > 0:
-		_toast("周围的食客被震慑，仇恨下降！", 1.6)
+func _on_npc_custody_player_removed(_confiscate: int = 0, _collector: NpcActor = null) -> void:
+	## v0.11.0: 警卫扣押行为已取消, 仅保留扑倒.
+	pass
 
 
 func _on_npc_pounce_player(guard: NpcActor) -> void:
@@ -1943,68 +2013,50 @@ func guard_collect_contraband(guard: GuardActor) -> void:
 			continue
 		var nm := Items.display_name(inst)
 		_remove_item_entity(ent)
-		if player != null and player.global_position.distance_to(guard.global_position) < 8.0:
-			_toast("%s 捡走了地上的 %s" % [guard.display_label, nm], 1.4)
 
 
-func _update_zone_rules(delta: float) -> void:
-	## v0.9 区域警戒: 登记前逗留; 未结账进安保区立刻一档; 闯入员工违禁区.
+func _update_zone_rules(_delta: float) -> void:
+	## v0.14.0 警戒判定: 一般警戒只在对应角色视野内触发.
+	## 警卫: 看见偷东西 / 看见闯安保大厅或员工违禁区 / 看见玩家打人; 服务员: 只对偷盘子有反应.
 	if _is_over() or room == null or player == null or not _debug_zone_rules:
 		return
 	var pp := player.global_position
-	# 1) 游戏开始前 (登记前) 在店里迟迟不去前台, 慢慢吸引警戒
-	if _stage == Stage.CHECKIN and room.is_inside(pp) and not _seated:
-		_loiter_t += delta
-		var over := _loiter_t - ActorTuning.ALERT_LOITER_GRACE
-		if over > 0.0:
-			if not _loiter_warned:
-				_loiter_warned = true
-				_toast("进店迟迟不登记，服务员和警卫开始注意你了！", 2.2)
-			for s in _staff():
-				if is_instance_valid(s):
-					s.add_alert(ActorTuning.ALERT_LOITER_RATE * delta)
-	else:
-		_loiter_t = 0.0
-	# 2) 未结账闯入安保大厅: 立刻拉到一档并持续上涨
+	# 未结账闯入安保大厅: 只有当时看得见玩家的警卫会立刻拉高警戒, 不再全店同步上涨.
 	var bad_hall := _stage != Stage.CHECKIN and not _checkout_done and not _seated and room.in_security_hall(pp) and not room.door_broken
 	if bad_hall:
 		if not _hall_alarm:
 			_hall_alarm = true
 			for g in _guards:
-				if is_instance_valid(g) and not g.dead:
+				if is_instance_valid(g) and not g.dead and _can_see(g, pp):
 					g.raise_alert_to(ActorTuning.ALERT_HALL_IMMEDIATE)
-			for w in _waiters:
-				if is_instance_valid(w):
-					w.add_alert(ActorTuning.ALERT_HALL_IMMEDIATE)
-			var hall_guard := _gate_guard if (_gate_guard != null and is_instance_valid(_gate_guard) and not _gate_guard.dead) else _nearest_guard_to(pp)
-			if hall_guard != null:
-				hall_guard.say("还没结账就闯进安保区？！全体注意，拦住他！", 2.6)
-			_toast("未结账闯入安保区，警卫立刻进入一档警戒！", 2.2)
-		for s in _staff():
-			if is_instance_valid(s):
-				s.add_alert(ActorTuning.ALERT_HALL_RATE * delta)
+					g.say("还没结账就闯进安保区？！拦住他！", 2.4)
+			_toast("未结账闯入安保区，被看见的警卫立刻警戒！", 2.2)
 	else:
 		_hall_alarm = false
-	# 3) 员工违禁区 (后勤处, 领导办公室, 警卫后勤处, 东西暗区)
+	# 员工违禁区: 被警卫亲眼看见才涨他的警戒, 每个警卫每次闯入只触发一次; 服务员不理.
 	var inside_restricted := room.in_restricted_zone(pp) and not _seated
 	if inside_restricted:
-		for s in _staff():
-			if not is_instance_valid(s):
+		for g in _guards:
+			if not is_instance_valid(g) or g.dead:
 				continue
-			if s is GuardActor:
-				s.add_alert(ActorTuning.ALERT_RESTRICTED_GUARD_RATE * delta)
-			else:
-				s.add_alert(ActorTuning.ALERT_RESTRICTED_RATE * delta)
+			if not _can_see(g, pp):
+				continue
+			if _restricted_seen.has(g):
+				continue
+			_restricted_seen[g] = true
+			g.add_alert(ActorTuning.GUARD_SEE_RESTRICTED_ALERT)
+			g.say("这里是员工禁区，谁让你进来的！", 2.2)
 		if not _restricted_inside:
 			_restricted_inside = true
 			toast_restricted_warn()
-		_restricted_cd -= delta
+		_restricted_cd -= _delta
 		if _restricted_cd <= 0.0:
 			_restricted_cd = ActorTuning.ALERT_RESTRICTED_REPEAT
 			_toast("你闯入了员工违禁区域！", 1.6)
 	else:
 		_restricted_inside = false
 		_restricted_cd = 0.0
+		_restricted_seen.clear()
 
 
 func in_restricted_zone(p: Vector3) -> bool:
@@ -2016,7 +2068,7 @@ func obstacle_circles() -> Array:
 
 
 func toast_restricted_warn() -> void:
-	_toast("前方是员工违禁区域，员工和警卫会立刻提高警戒！", 2.2)
+	_toast("前方是员工违禁区域，被警卫看见会提高警戒！", 2.2)
 
 
 func _after_inventory_change() -> void:
@@ -2053,34 +2105,75 @@ func _refresh_hotbar() -> void:
 
 # ---------------------------------------------------------------- v0.10.0 首领逻辑
 
-func _provoke_dog_boss(amount: float = ActorTuning.DOG_BOSS_ENGAGE_ALERT) -> void:
+func _provoke_dog_boss(amount: float = ActorTuning.DOG_BOSS_ENGAGE_ALERT, line: String = "") -> void:
 	if _dog_boss == null or not is_instance_valid(_dog_boss) or _dog_boss.dead:
 		return
-	var first := not _dog_boss.engaged
-	_dog_boss.provoke_boss(amount)
-	if first:
-		_toast("狗警卫出动！他会全力阻止你逃跑", 2.4)
+	if line != "":
+		_dog_boss.provoke_boss(amount, line)
+	else:
+		_dog_boss.provoke_boss(amount)
 
 
-func _on_boss_provoked(boss: NpcActor) -> void:
-	if _is_over() or boss == null:
-		return
-	if boss is ManagerActor:
-		_manager_alert = maxf(_manager_alert, ActorTuning.MANAGER_PHASE1_ALERT)
-		_toast("你惹怒了店长艾慕杰！店长警戒上升", 2.0)
-	elif boss is BossGuardActor:
-		_dog_boss.raise_alert_to(maxf(_dog_boss.alert, ActorTuning.DOG_BOSS_ENGAGE_ALERT + 5.0))
-		_toast("你惹怒了狗警卫！首领进入战斗状态", 2.0)
+func _on_boss_provoked(_boss: NpcActor) -> void:
+	## v0.14.0: 不再用首领被激怒的全局提示; 仇恨由各角色通用回击处理.
+	pass
 
 
 func _on_dog_boss_form_changed(form: String) -> void:
 	if _is_over():
 		return
 	if form == Villains.GUARD_FORM_DOG:
-		_toast("狗警卫进入狗形态！全图锁定你，没视野时会嗅探靠近！", 2.6)
+		_toast("狗警卫进入狗形态！", 2.2)
 		player.add_shake(0.8)
 	else:
 		_toast("狗警卫切回了人形态", 1.6)
+
+
+func _on_manager_feed_random() -> void:
+	## v0.14.0: 店长一阶段每隔 30 秒随机挑一位食客 (含玩家) 增加待用餐数量, 配善意喊话.
+	if _is_over() or _stage != Stage.DINING or _checkout_done or room == null:
+		return
+	if _manager_boss == null or not is_instance_valid(_manager_boss) or _manager_boss.dead:
+		return
+	var candidates: Array = []
+	for entry in _diners:
+		var d = entry.get("actor", null)
+		if d == null or not is_instance_valid(d):
+			continue
+		var dn: DinerActor = d
+		if dn.dead or dn.escaped or dn.meal_finished:
+			continue
+		candidates.append({"npc": dn, "table": int(entry.get("table", -1))})
+	var player_unfinished := _player_dining_unfinished()
+	if player_unfinished:
+		candidates.append({"player": true})
+	if candidates.is_empty():
+		return
+	var picked: Dictionary = candidates[_rng.randi_range(0, candidates.size() - 1)]
+	if picked.has("player"):
+		_on_manager_force_feed(1)
+		return
+	var dn: DinerActor = picked["npc"]
+	var table_idx := int(picked.get("table", -1))
+	if table_idx < 0:
+		return
+	var kinds := ["roast", "cake", "soup", "steak", "salad", "drink"]
+	var kind := str(kinds[_rng.randi_range(0, kinds.size() - 1)])
+	var added_count := int(_manager_extra_count.get(dn, 0))
+	var slot := 1 + (added_count % 4)
+	_manager_extra_count[dn] = added_count + 1
+	var dish := DishMesh.make(kind, false)
+	room.dishes_root.add_child(dish)
+	dish.global_position = room.slot_position(table_idx, slot)
+	dn.add_extra_meal(dish)
+	dn.meal_finished = false
+	if not dn.eating_started and not dn.stuffed:
+		dn.eating_started = true
+		dn._eat_timer = maxf(dn._eat_timer, 2.4)
+
+
+func _player_dining_unfinished() -> bool:
+	return _stage == Stage.DINING and not _checkout_done and not _table_cleared()
 
 
 func _on_manager_force_feed(count: int) -> void:
@@ -2116,70 +2209,152 @@ func _on_manager_force_feed(count: int) -> void:
 		_auto_stand_pending = false
 		_leave_delay = 0.0
 	room.set_sign("店长加餐", "把新上的菜也清盘")
-	_toast("店长强行加餐：又上了 %d 道菜，吃不完别想走！" % added, 2.6)
+	_toast("店长热心加餐：又上了 %d 道菜，慢慢吃" % added, 2.4)
 	_update_objective()
 
 
 func _on_manager_slam(pos: Vector3, radius: float, damage: float, stun: float, knock: float) -> void:
+	## v0.14.0: 二阶段压击锁定目标 (食客或玩家), 并对周围其他人提高对目标食客的仇恨值而不是警戒值.
 	if _is_over():
 		return
+	var victim_npc: NpcActor = null
+	if _manager_boss != null and is_instance_valid(_manager_boss):
+		var sn: NpcActor = _manager_boss.slam_target_npc
+		if sn != null and is_instance_valid(sn) and not sn.dead:
+			victim_npc = sn
 	var pp := player.global_position
-	var flat := Vector3(pp.x - pos.x, 0.0, pp.z - pos.z)
-	if flat.length() <= radius:
+	var player_hit := false
+	if victim_npc == null:
+		var flat := Vector3(pp.x - pos.x, 0.0, pp.z - pos.z)
+		if flat.length() <= radius:
+			player_hit = true
+			_on_npc_strike_player(damage, stun, pos, knock)
+			player.add_shake(1.0)
+			_toast("店长从天而降砸中了你！周围食客对你的仇恨大幅上升", 2.6)
+		else:
+			player.add_shake(0.35)
+			_toast("店长压空了！趁机拉开距离", 1.6)
+		for d in _diner_actors():
+			if is_instance_valid(d) and not d.dead and not d.escaped and d.global_position.distance_to(pp) <= ActorTuning.MANAGER_SLAM_HATRED_RADIUS:
+				d.add_hatred(ActorTuning.MANAGER_SLAM_HATRED)
+		return
+	# 锁定食客: 只结算该食客受击; 玩家若站在落点内也会被震到.
+	var vpos := victim_npc.global_position
+	var vflat := Vector3(vpos.x - pos.x, 0.0, vpos.z - pos.z)
+	if vflat.length() <= radius and not victim_npc.dead:
+		victim_npc.take_hit(damage, stun, pos, knock, false, _manager_boss)
+	_notify_chaos()
+	var pflat := Vector3(pp.x - pos.x, 0.0, pp.z - pos.z)
+	if pflat.length() <= radius:
+		player_hit = true
 		_on_npc_strike_player(damage, stun, pos, knock)
-		player.add_shake(1.0)
-		_toast("店长从天而降压中了你！周围食客对你的仇恨大幅上升", 2.6)
-	else:
-		player.add_shake(0.35)
-		_toast("店长压空了！趁机拉开距离", 1.6)
+		player.add_shake(0.8)
+	if player_hit:
+		_toast("店长压中了目标，你也受到波及！", 2.0)
+	# 周围其他人对这位被压的食客仇恨大幅上升: 进入针对该食客的冲突追击.
+	var center := victim_npc.global_position if is_instance_valid(victim_npc) else pos
+	for a in _actors:
+		if not is_instance_valid(a) or a == victim_npc or a == _manager_boss:
+			continue
+		if _is_boss_actor(a):
+			continue
+		var other: NpcActor = a
+		if other.dead:
+			continue
+		if other is DinerActor and (other as DinerActor).escaped:
+			continue
+		if other.global_position.distance_to(center) > ActorTuning.MANAGER_SLAM_TARGET_HATRED_RADIUS:
+			continue
+		if other.conflict_active and other.conflict_target == victim_npc:
+			continue
+		other.start_conflict(victim_npc, false, 12.0)
+
+
+func is_manager_lock_active() -> bool:
+	return _manager_lock_player or (_manager_lock_npc != null and is_instance_valid(_manager_lock_npc))
+
+
+func _clear_manager_lock() -> void:
+	_manager_lock_npc = null
+	_manager_lock_player = false
+	if _manager_boss != null and is_instance_valid(_manager_boss):
+		_manager_boss.clear_phase2_target()
+		_manager_alert = maxf(_manager_alert, ActorTuning.MANAGER_PHASE1_ALERT)
+
+
+func _update_manager_phase2() -> void:
+	## 太久没吃东西的食客会被店长二阶段锁定; 锁定时暂停店长对其他人的警戒增长.
+	if _debug_hold_boss:
+		return
+	if not _meal_started or _is_over():
+		return
+	if _manager_boss == null or not is_instance_valid(_manager_boss) or _manager_boss.dead:
+		if is_manager_lock_active():
+			_manager_lock_npc = null
+			_manager_lock_player = false
+		return
+	var grace := ActorTuning.MANAGER_PHASE2_LOCK_GRACE
+	# 已锁定目标咬了一口 / 吃完 / 逃跑 / 倒下后解除锁定.
+	if _manager_lock_player:
+		if not _player_dining_unfinished() or _no_eat_t < grace * 0.35:
+			_clear_manager_lock()
+	elif _manager_lock_npc != null:
+		var cur := _manager_lock_npc
+		var cur_d := cur as DinerActor
+		if not is_instance_valid(cur) or cur.dead or cur_d == null or cur_d.escaped or cur_d.meal_finished or cur_d.stuffed or cur_d.no_eat_t < grace * 0.35:
+			_clear_manager_lock()
+	if is_manager_lock_active():
+		_manager_alert = maxf(_manager_alert, ActorTuning.MANAGER_PHASE2_ALERT)
+		return
+	# 寻找最久没吃东西且尚未吃完的食客; 食客优先, 其次才是玩家自己.
+	var victim: DinerActor = null
+	var worst := grace
 	for d in _diner_actors():
-		if is_instance_valid(d) and not d.dead and d.global_position.distance_to(pp) <= ActorTuning.MANAGER_SLAM_HATRED_RADIUS:
-			d.add_hatred(ActorTuning.MANAGER_SLAM_HATRED)
-	for s in _staff():
-		if is_instance_valid(s) and s.global_position.distance_to(pos) <= ActorTuning.MANAGER_SLAM_HATRED_RADIUS:
-			s.add_alert(18.0)
+		if not is_instance_valid(d) or d.dead or d.escaped or d.meal_finished or d.stuffed:
+			continue
+		if d.no_eat_t >= worst:
+			worst = d.no_eat_t
+			victim = d
+	var player_lock := false
+	if victim == null and _player_dining_unfinished() and _no_eat_t >= grace:
+		player_lock = true
+	if victim == null and not player_lock:
+		return
+	_manager_alert = maxf(_manager_alert, ActorTuning.MANAGER_PHASE2_ALERT)
+	_manager_boss.engage_phase(2)
+	if player_lock:
+		_manager_lock_player = true
+		_manager_lock_npc = null
+		_manager_boss.lock_to_player()
+		_toast("太久没吃东西，店长展开二阶段锁定了你！", 2.6)
+	else:
+		_manager_lock_npc = victim
+		_manager_lock_player = false
+		_manager_boss.lock_to_npc(victim)
+		_toast("店长展开二阶段，盯上了太久没吃东西的食客！", 2.2)
 
 
 func _update_boss_logic(delta: float) -> void:
+	## v0.14.0: 店长阶段由阶段一闲逛加餐与二阶段食客锁定驱动; 狗警卫不再自然涨警戒, 只按超时队列追捕.
 	if _is_over():
 		return
-	if _manager_boss == null or not is_instance_valid(_manager_boss):
-		return
-	# 1) 携带打包食物被前台放行后店长警戒持续上升, 安保大厅内更快
-	if _packed_detected and inventory != null and inventory.count_packed_food() > 0:
-		var rate := PACKED_ALERT_RATE_HALL if _in_security_hall() else PACKED_ALERT_RATE
-		_manager_alert = minf(MANAGER_ALERT_MAX, _manager_alert + rate * delta)
-	# 2) 店长二阶段后或用餐期间长时间不吃东西会拉高店长警戒
-	if _stage == Stage.DINING and not _checkout_done and not _manager_boss.dead and not _table_cleared():
+	## 店长锁定了某个食客时, 暂停玩家这边不吃东西计时与店长对其他人的警戒增长.
+	var locked_on_diner := is_manager_lock_active() and _manager_lock_npc != null
+	if not locked_on_diner and _stage == Stage.DINING and not _checkout_done and not _table_cleared():
 		_no_eat_t += delta
-		if _no_eat_t >= ActorTuning.MANAGER_NO_EAT_GRACE:
-			if not _no_eat_warned:
-				_no_eat_warned = true
-				_toast("长时间不动餐具，店长开始注意你了！", 2.2)
-			_manager_alert = minf(MANAGER_ALERT_MAX, _manager_alert + ActorTuning.MANAGER_NO_EAT_ALERT_RATE * delta)
-	elif _stage != Stage.DINING:
+	elif not locked_on_diner:
 		_no_eat_t = 0.0
-	# 3) 同步店长阶段
-	if not _manager_boss.dead:
-		if _manager_alert >= ActorTuning.MANAGER_PHASE2_ALERT:
-			if _manager_boss.phase < 2:
-				_manager_boss.engage_phase(2)
-				_toast("店长进入二阶段：67餐厅展开！小心头顶！", 2.6)
-		elif _manager_alert >= ActorTuning.MANAGER_PHASE1_ALERT:
-			if _manager_boss.phase < 1:
-				_manager_boss.engage_phase(1)
-				_toast("店长艾慕杰被惊动了，正赶来警告并给你加餐！", 2.6)
-	# 4) 狗警卫: 被激怒后警戒持续上升, 未结账试图逃跑时出动
+	if _manager_boss != null and is_instance_valid(_manager_boss) and not _manager_boss.dead:
+		if _manager_boss.phase >= 2 or is_manager_lock_active():
+			_manager_alert = maxf(_manager_alert, ActorTuning.MANAGER_PHASE2_ALERT)
+		elif _manager_boss.phase >= 1:
+			_manager_alert = maxf(_manager_alert, ActorTuning.MANAGER_PHASE1_ALERT)
+	_update_manager_phase2()
 	if _dog_boss != null and is_instance_valid(_dog_boss) and not _dog_boss.dead:
-		if _dog_boss.engaged and _dog_boss.form == Villains.GUARD_FORM_HUMAN:
-			_dog_boss.add_alert(2.5 * delta)
-		var escaping := (_stage == Stage.FIND_TABLE or _stage == Stage.DINING) and not _checkout_done and not _seated and (room.door_broken or room.is_beyond_door_alert(player.global_position))
-		if escaping and not _dog_boss.engaged:
-			_dog_escape_t += delta
-			if _dog_escape_t >= 0.7:
-				_provoke_dog_boss(ActorTuning.DOG_BOSS_ENGAGE_ALERT)
-		elif not escaping:
-			_dog_escape_t = 0.0
+		# 保持形态切换阈值条件只用超时队列或血量, 不因逃跑/撞门/禁区自动出动.
+		if not _dog_boss.engaged and _dog_boss.alert > 0.0:
+			_dog_boss.alert = maxf(0.0, _dog_boss.alert - ActorTuning.ALERT_DECAY * delta)
+			_dog_boss.alert_tier = _dog_boss._tier_for(_dog_boss.alert, _dog_boss.alert_tier)
 
 
 func _build_boss_panel(root: Control) -> void:
@@ -2191,8 +2366,8 @@ func _build_boss_panel(root: Control) -> void:
 	_boss_panel.anchor_bottom = 0.0
 	_boss_panel.offset_left = 24.0
 	_boss_panel.offset_right = 504.0
-	_boss_panel.offset_top = 106.0
-	_boss_panel.offset_bottom = 194.0
+	_boss_panel.offset_top = 134.0
+	_boss_panel.offset_bottom = 222.0
 	_boss_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_boss_panel.add_theme_stylebox_override("panel", UIStyle.flat_box(Color(0.10, 0.05, 0.06, 0.76), 10, Color(0.95, 0.45, 0.38, 0.55), 1, 14, 8))
 	_boss_panel.visible = false
@@ -2272,12 +2447,292 @@ func _update_alert_hud() -> void:
 		if _manager_boss.phase >= 2:
 			stage_txt = " · 二阶段 67餐厅展开"
 		elif _manager_boss.phase >= 1:
-			stage_txt = " · 一阶段警告加餐"
+			stage_txt = " · 一阶段 闲逛加餐"
 	elif _manager_boss != null and _manager_boss.dead:
 		stage_txt = " · 已倒下"
 	_alert_label.text = "店长警戒  %d%%%s" % [int(round(_manager_alert)), stage_txt]
 	var hot := clampf(_manager_alert / MANAGER_ALERT_MAX, 0.0, 1.0)
 	_alert_label.add_theme_color_override("font_color", Color(0.98, 0.84, 0.45).lerp(Color(1.0, 0.36, 0.30), hot))
+
+
+# ---------------------------------------------------------------- v0.11.0 NPC 碰撞, 倒计时与连锁冲突
+
+func resolve_npc_position(pos: Vector3, radius: float) -> Vector3:
+	## NPC 移动/击退/扑倒后的落点修正: 不让任何 NPC 穿进墙体或上锁的门.
+	if room == null:
+		return pos
+	return room.resolve_npc_circle(pos, radius)
+
+
+func get_all_actors() -> Array:
+	## 供警卫扑倒等动作查询场上全部角色 (含首领), 返回副本避免遍历时被外部改动.
+	return _actors.duplicate()
+
+
+func _update_meal_timers(delta: float) -> void:
+	## v0.14.0: 玩家与食客各自倒计时; 到点未吃完进入狗警卫超时队列, 按到点先后依次追捕.
+	if not _meal_started or _is_over():
+		return
+	if _chaos_toast_cd > 0.0:
+		_chaos_toast_cd = maxf(0.0, _chaos_toast_cd - delta)
+	_meal_left = maxf(0.0, _meal_left - delta)
+	if _meal_left <= 0.0 and not _meal_timeout:
+		_meal_timeout = true
+		if _player_dining_unfinished():
+			_enqueue_dog_overdue("player")
+		_toast("你的用餐倒计时结束了！", 2.4)
+	for a in _actors:
+		if not is_instance_valid(a):
+			continue
+		if _is_boss_actor(a):
+			continue
+		if not (a is DinerActor):
+			continue
+		var dn: DinerActor = a
+		if dn.dead or dn.escaped:
+			continue
+		if not dn.overdue:
+			dn.meal_left = maxf(0.0, dn.meal_left - delta)
+			if dn.meal_left <= 0.0:
+				assign_overdue_target(dn)
+	_update_timer_label()
+
+
+func _enqueue_dog_overdue(item) -> void:
+	for old in _dog_overdue_queue:
+		if old == item:
+			return
+		if old is NpcActor and item is NpcActor and old == item:
+			return
+	_dog_overdue_queue.append(item)
+
+
+func _update_dog_priority(_delta: float) -> void:
+	## v0.14.0: 狗警卫严格按超时队列先后追捕最先到点且还没吃完的食客/玩家; 队列空了就回岗, 不再默认追玩家.
+	if _debug_hold_boss:
+		return
+	if not _meal_started or _is_over():
+		return
+	if _dog_boss == null or not is_instance_valid(_dog_boss) or _dog_boss.dead:
+		return
+	var pick_npc: NpcActor = null
+	var pick_player := false
+	while not _dog_overdue_queue.is_empty():
+		var item = _dog_overdue_queue[0]
+		if item is String and str(item) == "player":
+			if _meal_timeout and _player_dining_unfinished():
+				pick_player = true
+				break
+			_dog_overdue_queue.pop_front()
+			continue
+		if item is DinerActor:
+			var dn: DinerActor = item
+			if is_instance_valid(dn) and not dn.dead and not dn.escaped and dn.is_meal_unfinished():
+				pick_npc = dn
+				break
+		_dog_overdue_queue.pop_front()
+	var was_engaged := _dog_boss.engaged
+	if pick_player:
+		_dog_boss.set_player_target()
+		_dog_boss.set_engaged(true)
+		if not was_engaged:
+			_dog_boss.provoke_boss(ActorTuning.MEAL_TIMEOUT_DOG_ALERT)
+		else:
+			_dog_boss.raise_alert_to(maxf(_dog_boss.alert, ActorTuning.MEAL_TIMEOUT_DOG_ALERT))
+		return
+	if pick_npc != null:
+		_dog_boss.set_priority_target(pick_npc)
+		_dog_boss.set_engaged(true)
+		if not was_engaged:
+			_dog_boss.provoke_boss(ActorTuning.MEAL_TIMEOUT_DOG_ALERT)
+		else:
+			_dog_boss.raise_alert_to(maxf(_dog_boss.alert, ActorTuning.MEAL_TIMEOUT_DOG_ALERT))
+		return
+	if _dog_boss.engaged:
+		_dog_boss.clear_attack_target()
+		_dog_boss.set_engaged(false)
+		_dog_boss.alert = minf(_dog_boss.alert, ActorTuning.DOG_BOSS_ENGAGE_ALERT)
+
+
+func _update_diner_staff_alert(_delta: float) -> void:
+	## v0.14.0: 旧的剩菜个人警戒自动触发盯人已移除; 店长只按太久没吃东西锁定, 锁定时其警戒增长暂停.
+	pass
+
+
+func _trigger_staff_on_diner_alert(diner: DinerActor) -> void:
+	## v0.14.0: 保留旧接口为空实现, 避免旧探针或外部调用报错; 不再自动派员工盯人.
+	if diner == null:
+		return
+
+
+func _pick_staff_for_waste(diner: DinerActor) -> NpcActor:
+	## 优先选附近的跑堂服务员或巡逻警卫 (不动玩家专属服务员与大门警卫), 距离太远则不处理.
+	var best: NpcActor = null
+	var best_dist := 18.0
+	for w in _ambient_waiters:
+		if not is_instance_valid(w) or w.dead or w.conflict_active:
+			continue
+		var wd: float = w.global_position.distance_to(diner.global_position)
+		if wd < best_dist:
+			best_dist = wd
+			best = w
+	for g in _guards:
+		if not is_instance_valid(g) or g.dead or g.conflict_active:
+			continue
+		if g == _gate_guard or g.is_on_door_duty():
+			continue
+		var gd: float = g.global_position.distance_to(diner.global_position)
+		if gd < best_dist:
+			best_dist = gd
+			best = g
+	return best
+
+
+func _diner_at_table(table_idx: int) -> DinerActor:
+	for d in _diners:
+		if int(d.get("table", -1)) == table_idx:
+			var a = d.get("actor", null)
+			if a != null and is_instance_valid(a):
+				return a
+	return null
+
+
+func _update_timer_label() -> void:
+	if _timer_panel == null or _timer_label == null:
+		return
+	_timer_panel.visible = _meal_started and not _is_over()
+	if not _timer_panel.visible:
+		return
+	if _meal_timeout:
+		_timer_label.text = "用餐超时  ·  狗警卫正在抓人！"
+		_timer_label.add_theme_color_override("font_color", Color("ff6b5e"))
+		return
+	var secs := maxi(0, int(ceil(_meal_left)))
+	_timer_label.text = "用餐倒计时  %02d:%02d" % [int(secs / 60), secs % 60]
+	if secs <= 30:
+		_timer_label.add_theme_color_override("font_color", Color("ff7d70"))
+	else:
+		_timer_label.add_theme_color_override("font_color", Color("ffe6b0"))
+
+
+func assign_overdue_target(actor: NpcActor) -> void:
+	## v0.14.0: 食客到点没吃完时进入狗警卫超时队列 (先进先出), 同时起身趁乱逃向大门.
+	if actor == null or not is_instance_valid(actor) or actor.dead or _is_over():
+		return
+	actor.overdue = true
+	actor.meal_left = 0.0
+	if actor is DinerActor:
+		var dn: DinerActor = actor
+		if dn.escaped:
+			return
+		_enqueue_dog_overdue(dn)
+		if dn.is_meal_unfinished():
+			dn.begin_escape()
+
+
+func _notify_chaos() -> void:
+	## v0.14.0: 不显示其他 NPC 的具体互动文案, 有人打起来时统一提示餐厅发生动乱.
+	if _is_over():
+		return
+	if _chaos_toast_cd > 0.0:
+		return
+	_chaos_toast_cd = ActorTuning.NPC_CONFLICT_TOAST_CD
+	_toast("餐厅发生动乱", 2.0)
+
+
+func _choose_conflict_flee(t: NpcActor) -> bool:
+	## 被追者的反应: 警卫反抗, 服务员多半逃跑, 食客按血量与随机决定反抗或逃跑.
+	if t is GuardActor:
+		return false
+	if t is WaiterActor:
+		return _rng.randf() < 0.72
+	if t is DinerActor:
+		return t.hp < 55.0 or _rng.randf() < 0.42
+	return _rng.randf() < 0.5
+
+
+func _request_conflict_response(victim: NpcActor, attacker: NpcActor) -> void:
+	## 被袭击/被追的 NPC 立刻做出反抗或逃跑反应.
+	if victim == null or attacker == null or not is_instance_valid(victim) or not is_instance_valid(attacker):
+		return
+	if victim == attacker or victim.dead or _is_boss_actor(victim):
+		return
+	if victim.conflict_active and victim.conflict_target == attacker:
+		return
+	victim.start_conflict(attacker, _choose_conflict_flee(victim), 9.0)
+
+
+func on_npc_hurt_npc(victim: NpcActor, attacker: NpcActor) -> void:
+	## v0.14.0: NPC 互相打到会引发反抗/逃跑与连锁冲突, 但不额外给员工涨警戒; 统一只提示一次"餐厅发生动乱".
+	if _is_over() or victim == null or attacker == null or not is_instance_valid(victim) or not is_instance_valid(attacker):
+		return
+	_notify_chaos()
+	if victim is ManagerActor or victim is BossGuardActor:
+		return
+	if attacker is ManagerActor or attacker is BossGuardActor:
+		return
+	if not victim.dead:
+		_request_conflict_response(victim, attacker)
+	var center := victim.global_position
+	for a in _actors:
+		if not is_instance_valid(a) or a == victim or a == attacker:
+			continue
+		if _is_boss_actor(a):
+			continue
+		var w: NpcActor = a
+		if w.dead or w.conflict_active:
+			continue
+		if w is DinerActor and (w as DinerActor).escaped:
+			continue
+		if w.global_position.distance_to(center) > ActorTuning.NPC_CONFLICT_CHAIN_RADIUS:
+			continue
+		if _rng.randf() < ActorTuning.NPC_CONFLICT_CHAIN_CHANCE:
+			_request_conflict_response(w, attacker)
+
+
+func on_npc_conflict_strike_player(_attacker: NpcActor) -> void:
+	## v0.14.0: 冲突中打到玩家只算打架动乱, 不自动给附近员工涨警戒.
+	_notify_chaos()
+
+
+func _separate_actors() -> void:
+	## NPC 之间加实体挤压: 两个角色圆形脚底重叠时按体重分配推开, 避免人物站在同一位置.
+	if _actors.size() < 2:
+		return
+	for _iter in ActorTuning.NPC_BODY_SEPARATION_ITER:
+		for i in range(_actors.size()):
+			var a = _actors[i]
+			if not is_instance_valid(a):
+				continue
+			var na: NpcActor = a
+			if na.dead or (na is DinerActor and (na as DinerActor).escaped):
+				continue
+			for j in range(i + 1, _actors.size()):
+				var b = _actors[j]
+				if not is_instance_valid(b):
+					continue
+				var nb: NpcActor = b
+				if nb.dead or (nb is DinerActor and (nb as DinerActor).escaped):
+					continue
+				var da := na.global_position
+				var db := nb.global_position
+				var dx := db.x - da.x
+				var dz := db.z - da.z
+				var dist := sqrt(dx * dx + dz * dz)
+				var min_dist := na.body_radius() + nb.body_radius() + ActorTuning.NPC_BODY_SEPARATION_PAD
+				if dist >= min_dist:
+					continue
+				var dir := Vector2(1.0, 0.0) if dist < 0.001 else Vector2(dx / dist, dz / dist)
+				var overlap := min_dist - dist
+				var wa := maxf(0.1, na.body_weight())
+				var wb := maxf(0.1, nb.body_weight())
+				var total := wa + wb
+				var push_a := overlap * (wb / total)
+				var push_b := overlap * (wa / total)
+				var pos_a := da - Vector3(dir.x * push_a, 0.0, dir.y * push_a)
+				var pos_b := db + Vector3(dir.x * push_b, 0.0, dir.y * push_b)
+				na.global_position = resolve_npc_position(pos_a, na.body_radius())
+				nb.global_position = resolve_npc_position(pos_b, nb.body_radius())
 
 
 # ---------------------------------------------------------------- 主循环
@@ -2301,27 +2756,35 @@ func _process(delta: float) -> void:
 		if _leave_delay <= 0.0:
 			_stand_from_seat()
 
-	# 跑堂服务员 B/C/D: 定时给食客桌补菜 (餐区 B 由 B/C 从东出餐口出菜, 餐区 A 由 D 从西出餐口出菜)
-	if _ambient_served < _npc_tables.size():
+	# 跑堂服务员 B/C/D: 按随机队列给食客桌上很多道菜 (随机桌序, 随机菜品, 随机摆位)
+	if _meal_started and not _ambient_queue.is_empty():
 		_ambient_timer -= delta
 		if _ambient_timer <= 0.0:
-			var ti_next := int(_npc_tables[_ambient_served % _npc_tables.size()])
-			var z_next := room.table_zone(ti_next)
-			var pick_next := RestaurantRoom.PICKUP_B if z_next == "B" else RestaurantRoom.PICKUP_A
-			var picked: WaiterActor = null
-			for w in _ambient_waiters:
-				if not is_instance_valid(w) or not w.is_idle():
-					continue
-				if w.home_pos.distance_to(pick_next) < 0.8:
-					picked = w
-					break
-			if picked != null:
-				var slot := 4 if _ambient_served % 2 == 0 else 3
-				picked.deliver(ti_next, slot, str(AMBIENT_KINDS[_ambient_served % AMBIENT_KINDS.size()]))
+			var job: Dictionary = _ambient_queue[0]
+			var ti_next := int(job["table"])
+			var target_diner := _diner_at_table(ti_next)
+			## 食客已经吃不下或被反派盯上时, 跑堂不再给他补菜.
+			if target_diner == null or target_diner.dead or target_diner.is_wasting() or target_diner.staff_alert_tier >= 1:
+				_ambient_queue.pop_front()
 				_ambient_served += 1
-				_ambient_timer = AMBIENT_INTERVAL
+				_ambient_timer = 1.2
 			else:
-				_ambient_timer = 1.5
+				var z_next := room.table_zone(ti_next)
+				var pick_next := RestaurantRoom.PICKUP_B if z_next == "B" else RestaurantRoom.PICKUP_A
+				var picked: WaiterActor = null
+				for w in _ambient_waiters:
+					if not is_instance_valid(w) or not w.is_idle():
+						continue
+					if w.home_pos.distance_to(pick_next) < 0.8:
+						picked = w
+						break
+				if picked != null:
+					_ambient_queue.pop_front()
+					picked.deliver(ti_next, int(job["slot"]), str(job["kind"]))
+					_ambient_served += 1
+					_ambient_timer = 7.0
+				else:
+					_ambient_timer = 1.2
 
 	# 结账后请开门期间, 大门警卫若倒下或被撞破门, 取消请求
 	if _open_requested and (_gate_guard == null or not is_instance_valid(_gate_guard) or _gate_guard.dead or room.door_broken):
@@ -2332,6 +2795,11 @@ func _process(delta: float) -> void:
 			_update_objective()
 
 	_update_boss_logic(delta)
+	if not _paused:
+		_update_meal_timers(delta)
+		_update_dog_priority(delta)
+		_update_diner_staff_alert(delta)
+		_separate_actors()
 	_update_player(delta)
 	_update_alert_hud()
 	_update_boss_hud()
@@ -2450,9 +2918,14 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 		elif key == KEY_F and not _current_target.is_empty() and _steal_target == null:
 			var k := str(_current_target.get("kind", ""))
-			if k == "pickup" or k == "dish":
+			if k == "pickup":
 				_do_pickup_or_pack(_current_target)
 				get_viewport().set_input_as_handled()
+			elif k == "empty_plate":
+				_do_pickup_or_pack(_current_target)
+				get_viewport().set_input_as_handled()
+			elif k == "dish":
+				_toast("食物不能打包，对准菜品按 E 吃掉", 1.4)
 	elif event is InputEventMouseButton and event.pressed:
 		var mb := event as InputEventMouseButton
 		if _is_over() or _paused or _backpack_open or _eat_active:
@@ -2489,15 +2962,15 @@ func _update_objective() -> void:
 				if _table_cleared():
 					_obj_label.text = "餐桌已清盘：到前台按 E 确认结账"
 				elif _all_served():
-					_obj_label.text = "还没吃完！回座位继续吃或打包，清盘后再到前台结账"
+					_obj_label.text = "还没吃完！回座位把剩下的菜吃光再去前台结账"
 				else:
 					_obj_label.text = "服务员正在上菜…（已上 %d / %d 道）" % [_served_slots.size(), total]
 			elif not _all_served():
 				_obj_label.text = "等待上菜…（已上 %d / %d 道），可以先吃上桌的菜" % [_served_slots.size(), total]
-			elif _eaten_count == 0 and _bites_eaten == 0 and _packed_count == 0:
-				_obj_label.text = "对准菜按 E 蓄力吃，按 F 打包（共 %d 道，清盘后去前台结账）" % total
+			elif _eaten_count == 0 and _bites_eaten == 0:
+				_obj_label.text = "对准菜按 E 蓄力吃（共 %d 道，全部吃光后去前台结账）" % total
 			else:
-				_obj_label.text = "对准菜按 E 蓄力吃 · F 打包（已清盘 %d / %d 道，已打包 %d 道）" % [_eaten_count, total, _packed_count]
+				_obj_label.text = "对准菜按 E 蓄力吃（已清盘 %d / %d 道）" % [_eaten_count, total]
 		Stage.LEAVE:
 			if room.door_broken:
 				_obj_label.text = "大门已被撞破！冲出大门离开餐厅"
@@ -2553,7 +3026,7 @@ func _build_hud() -> void:
 	# 右上操作提示
 	_hint_label = Label.new()
 	UIStyle.style_label(_hint_label, 12, Color(1.0, 1.0, 1.0, 0.85), 500, 0)
-	_hint_label.text = "WASD 移动 · Ctrl 隐匿 · Shift 急迫奔跑 · E 交互/偷窃/突击 · F 拾取/打包 · 左键 使用/攻击/飞跃 · 1-3/滚轮 切换 · B 背包 · Esc 暂停"
+	_hint_label.text = "WASD 移动 · Ctrl 隐匿 · Shift 急迫奔跑 · E 交互/偷窃/突击 · F 拾取/交换 · 左键 使用/攻击/飞跃 · 1-3/滚轮 切换 · B 背包 · Esc 暂停"
 	_hint_label.anchor_left = 1.0
 	_hint_label.anchor_right = 1.0
 	_hint_label.offset_left = -780.0
@@ -2657,12 +3130,26 @@ func _build_hud() -> void:
 	_alert_label.anchor_right = 1.0
 	_alert_label.anchor_top = 0.0
 	_alert_label.anchor_bottom = 0.0
-	_alert_label.offset_top = 142.0
-	_alert_label.offset_bottom = 170.0
+	_alert_label.offset_top = 196.0
+	_alert_label.offset_bottom = 224.0
 	_alert_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_alert_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_alert_label.visible = false
 	root.add_child(_alert_label)
+
+	# v0.11.0 左上角用餐倒计时 (位于目标卡下方, 登记后出现)
+	_timer_panel = PanelContainer.new()
+	_timer_panel.name = "MealTimerPanel"
+	_timer_panel.position = Vector2(24.0, 86.0)
+	_timer_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_timer_panel.add_theme_stylebox_override("panel", UIStyle.flat_box(Color(0.05, 0.09, 0.15, 0.78), 10, Color(0.95, 0.80, 0.42, 0.72), 1, 16, 6))
+	_timer_panel.visible = false
+	root.add_child(_timer_panel)
+	_timer_label = Label.new()
+	UIStyle.style_label(_timer_label, 21, Color("ffe6b0"), 700, 1)
+	_timer_label.text = "用餐倒计时  03:00"
+	_timer_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_timer_panel.add_child(_timer_label)
 
 	_build_boss_panel(root)
 	_build_status_panel(root)
@@ -3041,6 +3528,30 @@ func debug_diner_hatreds() -> Array:
 	return out
 
 
+func debug_diner_staff_alerts() -> Array:
+	var out: Array = []
+	for d in _diner_actors():
+		if is_instance_valid(d) and not d.dead:
+			out.append(snappedf(d.staff_alert, 0.1))
+	return out
+
+
+func debug_diner_hungers() -> Array:
+	var out: Array = []
+	for d in _diner_actors():
+		if is_instance_valid(d) and not d.dead:
+			out.append(snappedf(d.hunger, 0.1))
+	return out
+
+
+func debug_diner_wasting_count() -> int:
+	var n := 0
+	for d in _diner_actors():
+		if is_instance_valid(d) and not d.dead and d.is_wasting():
+			n += 1
+	return n
+
+
 func debug_target_kind() -> String:
 	return str(_current_target.get("kind", "none"))
 
@@ -3094,11 +3605,24 @@ func debug_aim_first_dish() -> void:
 
 
 func debug_pack_first_dish() -> void:
-	for d in _dishes:
-		var dish: DishMesh = d
-		if is_instance_valid(dish) and dish.bites > 0:
-			_do_pickup_or_pack({"kind": "dish", "dish": dish})
-			return
+	## v0.11.0: 食物禁止 F 打包, 探针调用不再改变桌面状态, 只提示只能按 E 吃.
+	_toast("食物不能打包，对准菜品按 E 吃掉", 1.6)
+
+
+func debug_meal_time_left() -> float:
+	return _meal_left
+
+
+func debug_set_meal_time_left(seconds: float) -> void:
+	_meal_left = maxf(0.0, seconds)
+
+
+func debug_overdue_count() -> int:
+	var n := 0
+	for a in _actors:
+		if is_instance_valid(a) and a is NpcActor and (a as NpcActor).overdue:
+			n += 1
+	return n
 
 
 func debug_eat_all() -> void:
@@ -3158,6 +3682,10 @@ func debug_inventory_count() -> int:
 
 func debug_served_count() -> int:
 	return _served_slots.size()
+
+
+func debug_eaten_count() -> int:
+	return _eaten_count
 
 
 func debug_stage() -> int:
@@ -3340,6 +3868,10 @@ func debug_reset_alert() -> void:
 	_no_eat_t = 0.0
 	_no_eat_warned = false
 	_dog_escape_t = 0.0
+	_dog_overdue_queue.clear()
+	_manager_lock_npc = null
+	_manager_lock_player = false
+	_debug_hold_boss = false
 	# v0.10.0: 探针复位时一并让两位首领回到值守岗位, 避免撞门探针触发狗警卫后追杀到后续截图流程
 	if _dog_boss != null and is_instance_valid(_dog_boss):
 		_dog_boss.engaged = false
@@ -3448,7 +3980,9 @@ func debug_prepare_boss_dog_shot(force_dog: bool = false) -> bool:
 	_dog_boss.set_process(true)
 	_dog_boss.global_position = Vector3(9.4, 0.0, 2.6)
 	_dog_boss.rotation.y = deg_to_rad(90.0)
+	_debug_hold_boss = true
 	_dog_boss.engaged = true
+	_dog_boss.set_player_target()
 	_dog_boss.alert = 78.0
 	_dog_boss.alert_tier = 2
 	_dog_boss.alert_idle = 90.0
@@ -3497,10 +4031,15 @@ func debug_prepare_manager_shot() -> bool:
 	_manager_boss.global_position = Vector3(8.2, 0.0, 2.8)
 	_manager_boss.rotation.y = deg_to_rad(-90.0)
 	_manager_alert = 80.0
+	_debug_hold_boss = true
 	_manager_boss.alert = 80.0
 	_manager_boss.alert_tier = 2
 	_manager_boss.alert_idle = 90.0
 	_manager_boss.engage_phase(2)
+	_manager_boss.lock_to_player()
+	_manager_lock_player = true
+	_manager_lock_npc = null
+	_no_eat_t = ActorTuning.MANAGER_PHASE2_LOCK_GRACE
 	_manager_boss._slam_cd = 99.0
 	_manager_boss._slam_active = false
 	player.teleport(Vector3(8.2, 0.0, 2.8), -90.0, -2.0)

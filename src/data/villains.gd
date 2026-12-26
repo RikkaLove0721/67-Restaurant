@@ -14,10 +14,16 @@ const GUARD_NAME := "狗警卫"
 const GUARD_ROLE := "助手"
 const GUARD_FORM_HUMAN := "human"
 const GUARD_FORM_DOG := "dog"
-const GUARD_HUMAN_TAG := "人形态 · 与玩家同一通模放大 1.22 倍"
-const GUARD_HUMAN_DESC := "和玩家共用同一套低模人形，只是更高更壮；藏青保安制服、黄肩章、金盾徽和狗耳大檐帽。"
+const GUARD_HUMAN_TAG := "人形态 · 通模加宽加壮重装"
+const GUARD_HUMAN_DESC := "和玩家共用同一套低模人形，但更高更壮，胸前加挂重装胸甲与腹甲，肩戴金色肩章与厚肩甲；藏青保安制服和狗耳大檐帽整套保留。"
 const GUARD_DOG_TAG := "狗形态 · 四足德牧"
 const GUARD_DOG_DESC := "四足德牧形态，制服、肩章、金徽、装备腰带和狗耳帽整套保留，只改变外形。"
+
+const ALERT_TITLE := "警戒判定 · 常规只在视野内触发"
+const WAITER_ALERT_RULE := "服务员：看见你偷盘子时提高警戒"
+const GUARD_ALERT_RULE := "警卫：看见你偷东西、闯禁区或打人时提高警戒"
+const DOG_ALERT_RULE := "狗警卫：不管禁区，按用餐超时先后顺序追捕"
+const MANAGER_ALERT_RULE := "店长：一阶段闲逛并定时加餐；二阶段锁定太久没吃东西的人压击，提高周围人对目标的仇恨，锁定时暂停对其他人的警戒增长"
 
 
 static func guard_tag(form: String) -> String:

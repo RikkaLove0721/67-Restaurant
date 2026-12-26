@@ -25,6 +25,10 @@ func _run_all() -> void:
 	_test_v091()
 	_test_v092()
 	_test_v0100()
+	_test_v0110()
+	_test_v0120()
+	_test_v0130()
+	_test_v0140()
 	_test_profile()
 	if _failed == 0:
 		print("SMOKE_DATA_OK")
@@ -309,7 +313,7 @@ func _test_v06() -> void:
 	_check(g.alert_tier == 2, "guard turns alert tier 2 at threshold")
 	g.add_alert(-100.0)  # add_alert 不接受负数, 直接用档位换算验证滞回
 	_check(g.alert_tier == 2, "add_alert ignores non-positive amounts")
-	_check(g._tier_for(ActorTuning.ALERT_TIER2 - 2.0, 2) == 2 and g._tier_for(ActorTuning.ALERT_TIER1 - 2.0, 1) == 1 and g._tier_for(ActorTuning.ALERT_TIER1 - ActorTuning.ALERT_TIER_EXIT_HYST - 1.0, 1) == 0, "tier downgrade uses hysteresis")
+	_check(g._tier_for(g.tier2_value() - 2.0, 2) == 2 and g._tier_for(ActorTuning.ALERT_TIER1 - 2.0, 1) == 1 and g._tier_for(ActorTuning.ALERT_TIER1 - ActorTuning.ALERT_TIER_EXIT_HYST - 1.0, 1) == 0, "tier downgrade uses hysteresis")
 	# 普通警卫: 体型固定, 武器在警棍与拳套之间随机
 	var boton_count := 0
 	var glove_count := 0
@@ -331,9 +335,10 @@ func _test_v06() -> void:
 	_check(boton_count > 0 and glove_count > 0 and boton_count + glove_count == 24, "normal guards randomly carry baton or glove")
 	_check(not g.inventory.take_random(rng).is_empty() and g.inventory.item_count() == 1, "stolen item can be taken from guard inventory")
 	# 受击: 扣血, 眩晕, 致命一击倒地
+	var alert_before := g.alert
 	var res := g.take_hit(40.0, 1.2, Vector3.ZERO, 0.0, false)
 	_check(bool(res["hit"]) and not bool(res["died"]) and is_equal_approx(g.hp, 260.0) and g.is_stunned(), "non-lethal hit reduces hp and stuns")
-	_check(g.alert > 0.0, "non-silent hit raises guard alert")
+	_check(is_equal_approx(g.alert, alert_before) and g.hatred >= ActorTuning.HATRED_TRIGGER and g.is_retaliating(), "non-silent hit provokes one-time retaliation instead of raising alert")
 	var res2 := g.take_hit(999.0, 0.0, Vector3.ZERO, 0.0, true)
 	_check(bool(res2["died"]) and g.dead and g.hp == 0.0, "lethal hit kills an actor")
 	g.free()
@@ -356,7 +361,7 @@ func _test_v06() -> void:
 	d2.setup(DinerLooks.random_diners(6068, 1)[0])
 	d2.player_ref = target
 	d2.take_hit(ActorTuning.ATTACK_UNARMED_DAMAGE, 0.0, Vector3.ZERO, 0.0, true)
-	_check(is_equal_approx(d2.hatred, 8.0) and d2.is_seated_at_table(), "silent non-lethal hit only adds small hatred")
+	_check(is_equal_approx(d2.hatred, ActorTuning.HATRED_VIOLENCE_SEEN + 8.0) and d2.is_seated_at_table(), "silent non-lethal hit only adds small hatred")
 	d2.take_hit(ActorTuning.ATTACK_UNARMED_DAMAGE, 0.0, Vector3.ZERO, 0.0, false)
 	_check(d2.hatred >= ActorTuning.HATRED_TRIGGER or d2.hatred >= 30.0, "open attack provokes diner")
 	d2._process(0.016)
@@ -389,7 +394,7 @@ func _test_v08() -> void:
 	rng.seed = 8070
 	# 前摇缩短: 警卫挥击与扣押, 服务员投掷都比 v0.7 明显更快
 	_check(ActorTuning.GUARD_STRIKE_TIME <= 0.25, "guard strike windup is short")
-	_check(ActorTuning.GUARD_CUSTODY_TIME <= 1.2, "guard custody windup is short")
+	_check(ActorTuning.GUARD_POUNCE_WINDUP <= 0.4 and ActorTuning.GUARD_POUNCE_RECOVER <= 0.8, "guard pounce has short windup and recover")
 	_check(ActorTuning.WAITER_THROW_WINDUP <= 0.6, "waiter throw windup is short")
 	_check(ActorTuning.WAITER_THROW_COOLDOWN <= 1.6, "waiter throw cooldown is short")
 	_check(ActorTuning.GUARD_CHASE_SPEED_T2 > ActorTuning.GUARD_CHASE_SPEED and ActorTuning.GUARD_CHASE_SPEED > 2.5, "guards chase faster than v0.7")
@@ -490,7 +495,7 @@ func _test_v08() -> void:
 	wt.alert_idle = 99.0
 	wt.alert_tier = 2
 	var throws: Array = []
-	wt.connect("throw_plate", func(from_pos: Vector3, target_pos: Vector3, flight: float, dmg: float, stun: float, kn: float) -> void:
+	wt.connect("throw_plate", func(_thrower: NpcActor, from_pos: Vector3, target_pos: Vector3, flight: float, dmg: float, stun: float, kn: float) -> void:
 		throws.append({"from": from_pos, "target": target_pos, "flight": flight, "dmg": dmg, "stun": stun, "knock": kn})
 	)
 	var prog_mid := 0.0
@@ -693,8 +698,8 @@ func _test_v091() -> void:
 	rng.seed = 9170
 	_check(ActorTuning.HATRED_AFTER_ATTACK_DROP > 0.0 and ActorTuning.PURSUIT_NO_HIT_TIME > 0.0, "post-attack hatred drop and pursuit timeout are configured")
 	_check(ActorTuning.DINER_PURSUIT_HATRED_DROP > 0.0 and ActorTuning.GUARD_PURSUIT_ALERT_DROP > 0.0 and ActorTuning.GUARD_PURSUIT_ALERT_DROP_T2 > 0.0, "fruitless pursuit decays diner hatred and guard alert")
-	_check(ActorTuning.GUARD_TIER1_CUSTODY_CHANCE < ActorTuning.GUARD_TIER2_CUSTODY_CHANCE and ActorTuning.GUARD_TIER1_CUSTODY_CHANCE > 0.0 and ActorTuning.GUARD_TIER2_CUSTODY_CHANCE < 1.0, "tier 1 custody chance is lower than tier 2")
-	_check(ActorTuning.CUSTODY_CALM_RADIUS > 0.0 and ActorTuning.CUSTODY_CALM_HATRED > 0.0, "custody calms nearby hatred")
+	_check(ActorTuning.GUARD_TIER1_POUNCE_CHANCE < ActorTuning.GUARD_TIER2_POUNCE_CHANCE and ActorTuning.GUARD_TIER1_POUNCE_CHANCE > 0.0 and ActorTuning.GUARD_TIER2_POUNCE_CHANCE <= 1.0, "tier 1 pounce chance is lower than tier 2")
+	_check(ActorTuning.MANAGER_SLAM_ALERT > 0.0 and ActorTuning.MANAGER_SLAM_HATRED > 0.0, "manager slam raises nearby alert and hatred")
 	_check(ActorTuning.HUNGER_OVERFLOW_DAMAGE_PER_POINT > 0.0, "hunger overflow damage configured")
 	# 食客攻击命中后仇恨下降一截
 	var d := DinerActor.new()
@@ -752,19 +757,19 @@ func _test_v091() -> void:
 		if g.alert_tier == 0:
 			break
 	_check(g.alert_tier == 0, "guard leaves alert once pursuit decay drops below tier 1")
-	# 扣押概率: 二档明显高于一档
+	# 扑倒概率: 二档必定触发, 一档低概率
 	g.rng = rng
 	var t1 := 0
 	var t2 := 0
 	var n := 400
 	for i in n:
-		g._custody_roll_cd = 0.0
-		if g._roll_custody(1):
+		g._pounce_roll_cd = 0.0
+		if g._roll_pounce(1):
 			t1 += 1
-		g._custody_roll_cd = 0.0
-		if g._roll_custody(2):
+		g._pounce_roll_cd = 0.0
+		if g._roll_pounce(2):
 			t2 += 1
-	_check(t2 > t1 and float(t2) / float(n) > 0.6 and float(t1) / float(n) < 0.45, "tier 2 custody triggers more often than tier 1")
+	_check(t2 == n and float(t1) / float(n) < 0.55 and t1 > 0, "tier 2 pounce always triggers while tier 1 is occasional")
 	root.remove_child(g)
 	g.free()
 	root.remove_child(gt)
@@ -774,8 +779,8 @@ func _test_v091() -> void:
 	root.add_child(d2)
 	d2.setup(DinerLooks.random_diners(9172, 1)[0])
 	d2.hatred = 80.0
-	d2.reduce_hatred(ActorTuning.CUSTODY_CALM_HATRED)
-	_check(is_equal_approx(d2.hatred, 80.0 - ActorTuning.CUSTODY_CALM_HATRED), "reduce_hatred calms a diner by fixed amount")
+	d2.reduce_hatred(24.0)
+	_check(is_equal_approx(d2.hatred, 56.0), "reduce_hatred calms a diner by fixed amount")
 	root.remove_child(d2)
 	d2.free()
 
@@ -804,6 +809,7 @@ func _test_v0100() -> void:
 	var dog_hits := [0]
 	dog.strike_player.connect(func(_dmg: float, _st: float, _fp: Vector3, _kn: float) -> void: dog_hits[0] += 1)
 	dog.provoke_boss(ActorTuning.DOG_BOSS_ENGAGE_ALERT, "")
+	dog.set_player_target()
 	dog._process(0.05)
 	_check(dog.charge_kind == "shoot", "dog boss begins pistol aim when player in range")
 	dog._process(0.5)
@@ -827,7 +833,7 @@ func _test_v0100() -> void:
 	dog.free()
 	root.remove_child(target)
 	target.free()
-	# 店长艾慕杰: 500 血, 一阶段警告强行加餐, 二阶段瞬移头顶压击并被眩晕打断
+	# 店长艾慕杰: 500 血, 一阶段闲逛并定时随机加餐, 二阶段锁定目标瞬移头顶压击并被眩晕打断
 	var mgr := ManagerActor.new()
 	root.add_child(mgr)
 	mgr.setup()
@@ -837,18 +843,24 @@ func _test_v0100() -> void:
 	mt.global_position = Vector3(0.0, 0.0, 5.0)
 	mgr.player_ref = mt
 	var feeds := [0]
+	var random_feeds := [0]
 	var slams := [0]
 	mgr.force_feed.connect(func(count: int) -> void: feeds[0] += count)
+	mgr.feed_random_requested.connect(func() -> void: random_feeds[0] += 1)
 	mgr.slam_attack.connect(func(_pos: Vector3, _r: float, _d: float, _s: float, _k: float) -> void: slams[0] += 1)
 	mgr.engage_phase(1)
 	mgr.global_position = Vector3(0.0, 0.0, 2.4)
+	mgr._feed_cd = 0.0
+	mgr._wander_pause = 0.0
+	mgr._wander_i = 1
 	mgr._process(0.05)
-	_check(feeds[0] == ActorTuning.MANAGER_EXTRA_DISHES and mgr.phase == 1, "manager phase 1 warns and force-feeds extra dishes")
+	_check(random_feeds[0] == 1 and mgr.phase == 1 and feeds[0] == 0, "manager phase 1 wanders and requests random extra dish on cooldown")
 	mgr.engage_phase(2)
+	mgr.lock_to_player()
 	mgr._slam_cd = 0.0
 	mgr._slam_active = false
 	mgr._process(0.02)
-	_check(mgr.debug_slam_active() and mgr.charge_kind == "manager_slam" and mgr.model.position.y >= ActorTuning.MANAGER_SLAM_HEIGHT - 0.05, "manager phase 2 hovers above target and telegraphs slam")
+	_check(mgr.debug_slam_active() and mgr.charge_kind == "manager_slam" and mgr.model.position.y >= ActorTuning.MANAGER_SLAM_HEIGHT - 0.05, "manager phase 2 hovers above locked target and telegraphs slam")
 	for i in 60:
 		mgr._process(0.05)
 		if not mgr.debug_slam_active():
@@ -865,6 +877,217 @@ func _test_v0100() -> void:
 	mgr.free()
 	root.remove_child(mt)
 	mt.free()
+
+
+func _test_v0110() -> void:
+	print("[v0110]")
+	# 用餐倒计时与 NPC 连锁冲突数值
+	_check(ActorTuning.MEAL_LIMIT_MIN >= 120.0 and ActorTuning.MEAL_LIMIT_MAX <= 240.0 and ActorTuning.MEAL_LIMIT_MIN < ActorTuning.MEAL_LIMIT_MAX, "meal countdown range is around 3 minutes")
+	_check(ActorTuning.NPC_CONFLICT_CHAIN_RADIUS > 0.0 and ActorTuning.NPC_CONFLICT_CHAIN_CHANCE > 0.0 and ActorTuning.NPC_CONFLICT_CHAIN_CHANCE < 1.0, "npc conflict chain reaction configured")
+	_check(ActorTuning.NPC_BODY_SEPARATION_ITER >= 1 and ActorTuning.NPC_BODY_SEPARATION_PAD >= 0.0, "npc body separation configured")
+	_check(ActorTuning.MANAGER_NO_EAT_PHASE2_GRACE > 0.0 and ActorTuning.MANAGER_SLAM_ALERT > 0.0, "manager no-eat phase 2 and slam alert configured")
+	# NPC 圆形脚底会被墙体推出
+	var rm := RestaurantRoom.new()
+	rm._npc_blockers.append(Rect2(0.0, 0.0, 2.0, 2.0))
+	var pushed := rm.resolve_npc_circle(Vector3(1.0, 0.0, 1.0), 0.30)
+	_check(pushed.x <= -0.29 or pushed.x >= 2.29 or pushed.z <= -0.29 or pushed.z >= 2.29, "npc circle is pushed out of wall blocker")
+	# 上锁的大门同样阻挡 NPC
+	rm.set_door_locked(true)
+	var dc := RestaurantRoom.DOOR_CENTER
+	var dp := rm.resolve_npc_circle(Vector3(dc.x, 0.0, dc.z), 0.31)
+	_check(absf(dp.z - dc.z) > 0.25, "locked main door blocks npc circle")
+	# 上锁暗门阻挡 NPC
+	rm.set_door_locked(false)
+	var info: Dictionary = RestaurantRoom.SECRET_DOORS["west"]
+	var sc: Vector3 = info["center"]
+	rm.secret_locked["west"] = true
+	rm.secret_broken["west"] = false
+	var sp := rm.resolve_npc_circle(Vector3(sc.x, 0.0, sc.z), 0.31)
+	_check(absf(sp.z - sc.z) > 0.25, "locked secret door blocks npc circle")
+	rm.free()
+	# 冲突状态启动: 被袭击的食客可进入反抗/逃跑
+	var d := DinerActor.new()
+	root.add_child(d)
+	d.setup(DinerLooks.random_diners(1101, 1)[0])
+	var other := DinerActor.new()
+	root.add_child(other)
+	other.setup(DinerLooks.random_diners(1102, 1)[0])
+	d.start_conflict(other, false, 9.0)
+	_check(d.conflict_active and d.conflict_target == other and not d.conflict_fleeing, "npc conflict starts with attacker target")
+	d._die()
+	_check(not d.conflict_active, "npc death clears conflict state")
+	root.remove_child(d)
+	d.free()
+	root.remove_child(other)
+	other.free()
+	# 狗警卫人形态更壮且带重装细节
+	var dog_model := GuardDogModel.new()
+	_check(dog_model.HUMAN_SCALE.x > 1.22 and dog_model.HUMAN_SCALE.z > 1.22, "dog guard human form is bulkier than v0.10")
+	dog_model.free()
+
+
+func _test_v0120() -> void:
+	print("[v0120]")
+	# v0.12.0: 用餐时限缩短到三分钟左右, 店长正常积累变慢且吃东西会缓解警戒
+	_check(ActorTuning.MEAL_LIMIT_MIN == 150.0 and ActorTuning.MEAL_LIMIT_MAX == 210.0, "meal countdown is centered on three minutes")
+	_check(ActorTuning.MANAGER_NO_EAT_ALERT_RATE <= 1.2, "manager normal alert accumulation is slowed down")
+	_check(ActorTuning.MANAGER_EAT_ALERT_RELIEF > 0.0, "eating relieves part of manager alert")
+	_check(ActorTuning.DINER_FULL_AT > 0.0 and ActorTuning.DINER_WASTE_ALERT_RATE > 0.0, "diner hunger and waste alert configured")
+	# 食客吃饭: 一口后很快吃饱并留下剩菜, 产生个人反派警戒
+	var d := DinerActor.new()
+	root.add_child(d)
+	d.setup(DinerLooks.random_diners(1201, 1)[0])
+	var dish := DishMesh.make("roast", false)
+	root.add_child(dish)
+	d.assign_meal(dish)
+	d.begin_meal(70.0, 0.05)
+	d._process(0.6)
+	_check(d.hunger >= ActorTuning.DINER_FULL_AT and d.stuffed, "diner gets full after eating a bite")
+	_check(d.hp < ActorTuning.NPC_MAX_HP and d.hp > 0.0, "hunger overflow damages overeating diner")
+	_check(d.is_wasting() and d.leftover_bites() > 0, "stuffed diner leaves leftover dish")
+	d.add_staff_alert(ActorTuning.ALERT_TIER1)
+	_check(d.staff_alert_tier == 1, "diner personal staff alert reaches tier 1")
+	root.remove_child(d)
+	d.free()
+	root.remove_child(dish)
+	dish.free()
+	# 店长警戒正常积累速率比 v0.11 更慢
+	_check(ActorTuning.MANAGER_NO_EAT_ALERT_RATE < 2.4, "manager no-eat alert rate is lower than v0.11")
+
+
+func _test_v0130() -> void:
+	print("[v0130]")
+	_check(ActorTuning.MANAGER_NO_EAT_GRACE == 20.0 and ActorTuning.MANAGER_EAT_ALERT_RELIEF == 10.0, "manager waits 20s and each bite relieves 10 alert")
+	_check(ActorTuning.WAITER_TIER2_ALERT > ActorTuning.ALERT_TIER2 and ActorTuning.GUARD_TIER2_ALERT > ActorTuning.ALERT_TIER2 and ActorTuning.MANAGER_PHASE2_ALERT > 75.0, "waiter, guard and manager tier 2 thresholds are raised")
+	_check(ActorTuning.WAITER_ALERT_GAIN_SCALE == 1.0 and ActorTuning.MEAL_TIMEOUT_STAFF_ALERT == 0.0 and ActorTuning.MEAL_TIMEOUT_DOG_ALERT > 0.0, "waiter alert gain restored and timeout now affects dog guard")
+	# 寻路绕墙: 中间一堵横墙, 路径需要绕到墙端外侧而不是直接穿墙
+	var rm := RestaurantRoom.new()
+	rm._npc_blockers.append(Rect2(-3.0, -0.2, 6.0, 0.4))
+	rm._npc_blockers.append(Rect2(-18.2, -13.3, 0.2, 19.6))
+	rm._npc_blockers.append(Rect2(29.1, -13.3, 0.2, 19.6))
+	rm._npc_blockers.append(Rect2(-18.2, -13.3, 47.5, 0.2))
+	rm._npc_blockers.append(Rect2(-18.2, 6.0, 47.5, 0.2))
+	var path := rm.find_npc_path(Vector3(0.0, 0.0, -2.0), Vector3(0.0, 0.0, 2.0))
+	_check(path.size() >= 2, "navigator produces detour waypoints around a wall")
+	var detour_ok := path.size() >= 2
+	if detour_ok:
+		for pt in path:
+			if rm._nav_blocked(pt.x, pt.z):
+				detour_ok = false
+	_check(detour_ok, "navigation path waypoints avoid blocked cells")
+	_check(rm.find_npc_path(Vector3(0.0, 0.0, -2.0), Vector3(0.0, 0.0, -1.2)).size() == 1, "clear line of sight uses single direct waypoint")
+	rm.free()
+	# 服务员警戒增益降低
+	var wt := WaiterActor.new()
+	root.add_child(wt)
+	wt.setup(RestaurantRoom.new(), Vector3.ZERO)
+	wt.add_alert(20.0)
+	_check(is_equal_approx(wt.alert, 20.0), "waiter uses base alert gain scale")
+	root.remove_child(wt)
+	wt.free()
+	# 狗警卫优先目标切换与食客待吃队列
+	var dog := BossGuardActor.new()
+	root.add_child(dog)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 1301
+	dog.setup(rng)
+	_check(not dog.has_priority_target(), "dog boss starts with player as default target")
+	var d1 := DinerActor.new()
+	root.add_child(d1)
+	d1.setup(DinerLooks.random_diners(1302, 1)[0])
+	var extra := DishMesh.make("cake", false)
+	var base_dish := DishMesh.make("soup", false)
+	root.add_child(extra)
+	root.add_child(base_dish)
+	d1.assign_meal(base_dish)
+	d1.add_extra_meal(extra)
+	_check(d1.pending_dishes.size() == 1, "extra dish is queued behind current dish")
+	base_dish.bites = 0
+	_check(d1._next_pending_meal() and d1.meal_dish == extra, "queued extra dish becomes active after current dish empties")
+	d1.begin_meal(90.0, 0.05)
+	d1._process(0.3)
+	_check(d1.is_wasting() and d1.leftover_bites() > 0, "diner wastes active dish when full")
+	dog.set_priority_target(d1)
+	_check(dog.has_priority_target() and dog.target_npc == d1, "dog boss can lock onto overdue diner")
+	root.remove_child(dog)
+	dog.free()
+	root.remove_child(d1)
+	d1.free()
+	root.remove_child(extra)
+	extra.free()
+	root.remove_child(base_dish)
+	base_dish.free()
+
+
+func _test_v0140() -> void:
+	print("[v0140]")
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 1401
+	_check(ActorTuning.RETALIATE_WINDUP > 0.0 and ActorTuning.RETALIATE_MAX_TIME > 0.0, "one-time retaliation timings configured")
+	_check(ActorTuning.MANAGER_FEED_COOLDOWN == 30.0 and ActorTuning.MANAGER_WANDER_PAUSE > 0.0, "manager phase 1 wanders and feeds every 30s")
+	_check(ActorTuning.MANAGER_PHASE2_LOCK_GRACE == 30.0 and ActorTuning.MANAGER_SLAM_TARGET_HATRED_RADIUS > 0.0, "manager phase 2 locks no-eat target and spreads hatred")
+	_check(ActorTuning.DINER_PANIC_TIME > 0.0 and ActorTuning.DINER_SABOTAGE_CHANCE > 0.0 and ActorTuning.GATE_ESCAPE_OUT_POS.z > ActorTuning.GATE_ESCAPE_WAIT_POS.z, "diner escape and sabotage configured")
+	_check(Villains.WAITER_ALERT_RULE.contains("盘子") and Villains.GUARD_ALERT_RULE.contains("禁区") and Villains.DOG_ALERT_RULE.contains("超时") and Villains.MANAGER_ALERT_RULE.contains("仇恨"), "villain page alert rules cover all four roles")
+	# 所有角色受击进入一次回击: 警卫被打后回击一次并下降仇恨, 不再靠受击直接涨警戒
+	var target := Node3D.new()
+	root.add_child(target)
+	target.global_position = Vector3(1.1, 0.0, 0.0)
+	var g := GuardActor.new()
+	root.add_child(g)
+	g.setup(ActorTuning.GUARD_ROLE, [], rng)
+	g.player_ref = target
+	var hits := [0]
+	g.connect("strike_player", func(_dmg: float, _st: float, _fp: Vector3, _kn: float) -> void: hits[0] += 1)
+	g.take_hit(12.0, 0.0, Vector3.ZERO, 0.0, false)
+	_check(g.is_retaliating() and g.hatred >= ActorTuning.HATRED_TRIGGER and g.alert <= 0.001, "guard hit starts retaliation without adding alert")
+	var start_h := g.hatred
+	for i in 100:
+		g._process(0.05)
+		if not g.is_retaliating():
+			break
+	_check(hits[0] == 1 and not g.is_retaliating() and g.hatred < start_h, "guard retaliates once then calms down")
+	# 狗警卫锁定食客时瞄准点是食客而非玩家, 清空目标后不再默认追玩家
+	var dog := BossGuardActor.new()
+	root.add_child(dog)
+	dog.setup(rng)
+	dog.player_ref = target
+	target.global_position = Vector3(0.0, 0.0, 6.0)
+	var dn := DinerActor.new()
+	root.add_child(dn)
+	dn.setup(DinerLooks.random_diners(1402, 1)[0])
+	dn.global_position = Vector3(4.0, 0.0, 1.0)
+	dog.set_priority_target(dn)
+	_check(dog.has_priority_target() and dog._target_pos().distance_to(dn.global_position) < 0.05, "dog boss aims at locked diner instead of player")
+	dog.clear_attack_target()
+	_check(not dog.has_attack_target() and not dog.has_priority_target(), "dog boss clears target instead of falling back to player")
+	# 店长一阶段闲逛移动, 二阶段锁定食客瞄准点跟随食客
+	var mgr := ManagerActor.new()
+	root.add_child(mgr)
+	mgr.setup()
+	mgr.player_ref = target
+	mgr.engage_phase(1)
+	mgr.global_position = ManagerActor.HOME_POS
+	mgr._feed_cd = 30.0
+	mgr._wander_pause = 0.0
+	mgr._wander_i = 1
+	mgr._process(0.25)
+	_check(mgr.global_position.distance_to(ManagerActor.HOME_POS) > 0.15, "manager phase 1 wanders around the restaurant")
+	mgr.engage_phase(2)
+	mgr.lock_to_npc(dn)
+	_check(mgr.has_lock_target() and mgr._target_pos().distance_to(dn.global_position) < 0.05, "manager phase 2 locks no-eat diner as slam target")
+	# 食客吃不完转向逃生
+	dn.begin_escape()
+	_check(dn.is_trying_to_escape(), "unfinished diner can begin escaping")
+	root.remove_child(mgr)
+	mgr.free()
+	root.remove_child(dog)
+	dog.free()
+	root.remove_child(dn)
+	dn.free()
+	root.remove_child(g)
+	g.free()
+	root.remove_child(target)
+	target.free()
 
 
 class ObstacleStub extends Node:
