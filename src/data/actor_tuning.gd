@@ -1,0 +1,283 @@
+class_name ActorTuning
+extends RefCounted
+
+## v0.6.0 角色状态, 潜行, 战斗与 NPC 反应的集中数值表. 调数值优先改这里, 不要在逻辑脚本里写魔法数字.
+
+# 玩家生命与饱食
+const PLAYER_MAX_HP := 100.0
+const HUNGER_START := 35.0
+const HUNGER_MAX := 100.0
+const HUNGER_DECAY_IDLE := 0.42
+const HUNGER_DECAY_MOVE := 0.18
+const HUNGER_DECAY_SPRINT := 0.85
+const HUNGER_DECAY_ACTION := 0.8
+const HUNGER_LOW := 20.0
+const HUNGER_HIGH := 92.0
+const HUNGER_LOW_SPEED_SCALE := 0.80
+const HUNGER_HIGH_SPEED_SCALE := 0.86
+const HUNGER_REGEN_FROM := 75.0
+const HUNGER_REGEN_RATE := 1.6
+const BITE_HUNGER := 38.0
+# v0.10.0: 取消吃饱禁食; 每口超出满饱食的部分按 1:1 转化为生命伤害
+const HUNGER_OVERFLOW_DAMAGE_PER_POINT := 1.0
+
+# 进食: 视作蓄力行为, 需原地保持不动
+const EAT_TIME_TABLE := 1.0
+const EAT_TIME_PACKED := 0.8
+const EAT_MOVE_TOLERANCE := 0.12
+
+# 玩家体力 (v0.9 大幅提高消耗, 飞扑消耗 70% 体力)
+const STAMINA_MAX := 100.0
+const STAMINA_SPRINT_DRAIN := 34.0
+const STAMINA_REGEN := 14.0
+const STAMINA_REGEN_DELAY := 0.9
+const STAMINA_SPRINT_MIN := 8.0
+const STAMINA_LEAP_COST := 70.0
+const STAMINA_ASSAULT_COST := 14.0
+
+# 移动
+const SPEED_WALK := 3.4
+const SPEED_CROUCH := 1.45
+const SPEED_SPRINT := 5.5
+const EYE_CROUCH := 1.05
+const RECOVER_SPEED_SCALE := 0.45
+
+# 攻击
+const ATTACK_UNARMED_DAMAGE := 7.0
+const ATTACK_UNARMED_STUN := 0.35
+const ATTACK_REACH := 2.05
+const ATTACK_CONE_DOT := 0.55
+const ATTACK_COOLDOWN := 0.5
+const ATTACK_NPC_RADIUS := 0.48
+
+# 急迫: 飞跃与突击
+const LEAP_DISTANCE := 3.1
+const LEAP_DURATION := 0.34
+const LEAP_RECOVER := 0.55
+const LEAP_DAMAGE := 12.0
+const LEAP_STUN := 1.6
+const LEAP_HIT_RADIUS := 1.0
+const LEAP_HIT_KNOCKBACK := 6.0
+const ASSAULT_RANGE := 2.2
+const ASSAULT_DAMAGE := 9.0
+const ASSAULT_STUN := 2.7
+const ASSAULT_KNOCKBACK := 7.5
+const ASSAULT_DROP_CHANCE := 0.55
+
+# 击退与眩晕
+const KNOCK_FRICTION := 15.0
+const PLAYER_KNOCK_FRICTION := 10.0
+const PLAYER_KNOCK_MAX := 9.5
+
+# 潜行偷窃
+const STEAL_REACH := 2.25
+const STEAL_TIME := 1.9
+const STEAL_MOVE_TOLERANCE := 0.07
+const STEAL_TARGET_MOVE_TOLERANCE := 0.12
+const STEAL_TARGET_MAX_DIST := 2.75
+const STEAL_TURN_TOLERANCE := 0.28
+const STEAL_BEHIND_DOT := -0.10
+const STEAL_ALERT := 26.0
+const STEAL_TARGET_HATRED := 22.0
+const STEAL_SPOT_HATRED := 26.0
+const STEAL_ALERT_ADD_TRIGGER := 30.0
+
+# NPC 基础与食客仇恨
+const NPC_MAX_HP := 100.0
+const HATRED_MAX := 100.0
+const HATRED_TRIGGER := 40.0
+const HATRED_DECAY := 3.2
+const HATRED_DECAY_DELAY := 5.0
+const HATRED_HIT_BACK := 16.0
+const HATRED_HIT_PROVOKE := 4.0
+const HATRED_LEAVE_DIST := 7.5
+const HATRED_VIOLENCE_SEEN := 10.0
+const HATRED_RUNBY := 4.0
+const HATRED_RUNBY_INTERVAL := 0.6
+const NPC_ATTACK_DAMAGE := 8.0
+const NPC_ATTACK_RANGE := 1.3
+const NPC_ATTACK_COOLDOWN := 0.85
+const NPC_ATTACK_KNOCK := 3.4
+const DINER_CHASE_SPEED := 2.75
+const DINER_LEAD_TIME := 1.25
+# v0.9.1: 食客打完目标后仇恨下降一截; 食客与警卫持续追击不到目标时持续降低仇恨 / 警戒
+const HATRED_AFTER_ATTACK_DROP := 18.0
+const PURSUIT_NO_HIT_TIME := 5.0
+const DINER_PURSUIT_HATRED_DROP := 9.0
+const GUARD_PURSUIT_ALERT_DROP := 8.0
+const GUARD_PURSUIT_ALERT_DROP_T2 := 5.0
+
+# 反派警戒 (服务员与警卫)
+const ALERT_MAX := 100.0
+const ALERT_TIER1 := 40.0
+const ALERT_TIER2 := 75.0
+const ALERT_TIER_EXIT_HYST := 4.0
+const ALERT_DECAY := 1.5
+const ALERT_DECAY_DELAY := 8.0
+const ALERT_VIOLENCE_SEEN := 34.0
+const ALERT_ASSAULT_SEEN := 44.0
+const ALERT_DOOR_ESCAPE_RATE := 22.0
+const ALERT_DOOR_Z := 8.3
+# v0.9: 违禁区, 安保区与登记前逗留的警戒规则
+const ALERT_LOITER_GRACE := 7.0
+const ALERT_LOITER_RATE := 7.0
+const ALERT_HALL_IMMEDIATE := 42.0
+const ALERT_HALL_RATE := 6.0
+const ALERT_RESTRICTED_RATE := 13.0
+const ALERT_RESTRICTED_GUARD_RATE := 22.0
+const ALERT_RESTRICTED_JUMP := 22.0
+const ALERT_RESTRICTED_REPEAT := 3.0
+const WAITER_VIEW_RANGE := 5.5
+const GUARD_VIEW_RANGE := 7.0
+const DINER_VIEW_RANGE := 5.5
+const VIEW_CONE_DOT := 0.15
+const SHOUT_COOLDOWN := 2.0
+
+# 服务员: 监督 (一档) 与 投掷餐盘 (二档)
+const WAITER_ALERT_SPEED := 2.9
+# v0.9.2: 一档改为保持 3.0~5.4m 监督带, 太近会后退, 不再贴着玩家
+const WAITER_SUPERVISE_NEAR := 3.0
+const WAITER_SUPERVISE_FAR := 5.4
+const WAITER_SUPERVISE_LEAD := 0.45
+const WAITER_THROW_RANGE_MIN := 1.9
+const WAITER_THROW_RANGE_MAX := 7.5
+const WAITER_THROW_GAP := 2.6
+const WAITER_THROW_WINDUP := 0.5
+const WAITER_THROW_COOLDOWN := 1.5
+const WAITER_THROW_DAMAGE := 9.0
+const WAITER_THROW_STUN := 0.55
+const WAITER_THROW_KNOCK := 4.8
+const WAITER_THROW_FLIGHT_BASE := 0.34
+const WAITER_THROW_FLIGHT_PER_M := 0.055
+const WAITER_THROW_FLIGHT_MAX := 1.05
+const WAITER_THROW_LEAD := 0.9
+const WAITER_THROW_ALERT_AFTER := 31.0
+const PLATE_HIT_RADIUS := 0.62
+const PLATE_ARC_MIN := 0.55
+const PLATE_ARC_PER_M := 0.11
+
+# 警卫: 巡逻, 打击, 扣押 (v0.8 前摇大幅缩短, 带预判与拦截)
+const GUARD_ROLE := "guard"
+const GUARD_GATE_ROLE := "gate_guard"
+const GUARD_MAX_HP := 100.0
+const GUARD_PATROL_SPEED := 1.5
+const GUARD_CHASE_SPEED := 3.05
+const GUARD_CHASE_SPEED_T2 := 3.65
+const GUARD_SCALE := 1.10
+const GUARD_GATE_SCALE := 1.14
+const GUARD_WAYPOINT_DIST := 0.35
+const GUARD_WAYPOINT_WAIT_MIN := 1.6
+const GUARD_WAYPOINT_WAIT_MAX := 3.2
+const GUARD_STRIKE_TIME := 0.22
+const GUARD_STRIKE_RANGE := 1.7
+const GUARD_ALERT_AFTER_STRIKE := 24.0
+const GUARD_STRIKE_KNOCK_ITEMS := 1
+const GUARD_STRIKE_KNOCK := 6.5
+const GUARD_CUSTODY_TIME := 1.05
+const GUARD_CUSTODY_RANGE := 1.6
+const GUARD_CUSTODY_BREAK_RANGE := 3.1
+const GUARD_CUSTODY_CONFISCATE := 5
+# v0.9.1: 一档扣押概率减小, 二档扣押概率变大; 扣押成功瞬间安抚周围食客仇恨
+const GUARD_TIER1_CUSTODY_CHANCE := 0.25
+const GUARD_TIER2_CUSTODY_CHANCE := 0.80
+const GUARD_CUSTODY_DECISION_CD := 1.1
+const CUSTODY_CALM_RADIUS := 8.0
+const CUSTODY_CALM_HATRED := 24.0
+# v0.9.2: 一档警卫刚被激怒时先停下口头警告, 不立刻动手
+const GUARD_ARRIVE_WARN_TIME := 1.8
+const GUARD_WARN_DIST := 2.35
+const GUARD_WARN_BACK_SPEED := 1.6
+const RESTRAIN_SECONDS := 8.0
+const GUARD_ALERT_AFTER_CUSTODY := 12.0
+const GUARD_LEAD_TIME := 1.7
+const GUARD_BLOCK_DIST := 2.4
+# v0.9: 大门警卫 300 血, 血量更高, 负责去大门处蓄力上锁与解锁; 普通警卫概率带暗门钥匙
+const GUARD_GATE_HP := 300.0
+const GUARD_KEY_CHANCE := 0.38
+const GATE_DUTY_POS := Vector3(5.49, 0.0, 4.55)
+const DOOR_DUTY_WALK_SPEED := 2.7
+const DOOR_DUTY_CHARGE_TIME := 1.4
+# v0.9: 二档警卫扑倒 (硬控) 与一档扣押; 警卫自动拾取地上的违禁物
+const GUARD_POUNCE_RANGE := 3.6
+const GUARD_POUNCE_WINDUP := 0.34
+const GUARD_POUNCE_SPEED := 9.5
+const GUARD_POUNCE_DASH_TIME := 0.26
+const GUARD_POUNCE_HIT_RADIUS := 1.15
+const GUARD_POUNCE_PIN_SECONDS := 3.2
+const GUARD_POUNCE_DAMAGE := 6.0
+const GUARD_POUNCE_COOLDOWN := 2.4
+const GUARD_POUNCE_ALERT_AFTER := 62.0
+const GUARD_POUNCE_SWARM_ALERT := 82.0
+const GUARD_PICKUP_RADIUS := 1.5
+const GUARD_PICKUP_INTERVAL := 0.25
+# 桌子圆形障碍避让半径 (桌面 1.02 加身体余量)
+const TABLE_BODY_RADIUS := 0.34
+
+# v0.10.0 首领: 狗警卫 (人形态手枪与电棍, 狗形态全图锁定撕咬)
+const DOG_BOSS_HP := 300.0
+const DOG_BOSS_DOG_HP_THRESHOLD := 200.0
+const DOG_BOSS_DOG_ALERT := 85.0
+const DOG_BOSS_ENGAGE_ALERT := 70.0
+const DOG_BOSS_HUMAN_SPEED := 3.5
+const DOG_BOSS_SHOOT_RANGE := 15.0
+const DOG_BOSS_SHOOT_MIN_RANGE := 2.2
+const DOG_BOSS_SHOOT_WINDUP := 0.45
+const DOG_BOSS_SHOOT_COOLDOWN := 0.95
+const DOG_BOSS_PISTOL_DAMAGE := 14.0
+const DOG_BOSS_PISTOL_STUN := 0.15
+const DOG_BOSS_PISTOL_KNOCK := 2.2
+const DOG_BOSS_MELEE_RANGE := 2.2
+const DOG_BOSS_MELEE_WINDUP := 0.25
+const DOG_BOSS_MELEE_DAMAGE := 20.0
+const DOG_BOSS_MELEE_STUN := 2.2
+const DOG_BOSS_MELEE_KNOCK := 7.0
+const DOG_BOSS_DOG_SNIFF_SPEED := 2.4
+const DOG_BOSS_DOG_SPEED := 5.6
+const DOG_BOSS_DOG_VISION_RANGE := 13.0
+const DOG_BOSS_BITE_RANGE := 2.3
+const DOG_BOSS_BITE_WINDUP := 0.18
+const DOG_BOSS_BITE_DAMAGE := 12.0
+const DOG_BOSS_BITE_STUN := 0.35
+const DOG_BOSS_BITE_KNOCK := 5.8
+const DOG_BOSS_BITE_COOLDOWN := 0.55
+
+# v0.10.0 首领: 店长艾慕杰 (一阶段警告并强行加餐, 二阶段 67餐厅展开天降压击)
+const MANAGER_BOSS_HP := 500.0
+const MANAGER_WALK_SPEED := 1.25
+const MANAGER_PHASE2_WALK_SPEED := 0.95
+const MANAGER_PHASE1_ALERT := 40.0
+const MANAGER_PHASE2_ALERT := 75.0
+const MANAGER_WARN_DIST := 4.2
+const MANAGER_FEED_COOLDOWN := 20.0
+const MANAGER_EXTRA_DISHES := 2
+const MANAGER_SLAM_FIRST_DELAY := 2.0
+const MANAGER_SLAM_INTERVAL := 9.0
+const MANAGER_SLAM_WINDUP := 1.05
+const MANAGER_SLAM_RADIUS := 2.6
+const MANAGER_SLAM_DAMAGE := 18.0
+const MANAGER_SLAM_STUN := 1.6
+const MANAGER_SLAM_KNOCK := 6.5
+const MANAGER_SLAM_HATRED := 24.0
+const MANAGER_SLAM_HATRED_RADIUS := 9.0
+const MANAGER_SLAM_HEIGHT := 2.9
+const MANAGER_NO_EAT_GRACE := 35.0
+const MANAGER_NO_EAT_ALERT_RATE := 2.4
+const MANAGER_DOOR_RAM_ALERT := 18.0
+const MANAGER_STEAL_ALERT := 8.0
+
+# 预判: 迭代求拦截点的轮数与最大提前量
+const INTERCEPT_ITER := 3
+const INTERCEPT_MAX_LEAD := 2.0
+
+# 大门门锁与急迫撞门
+const DOOR_LOCK_HP := 100.0
+const DOOR_RAM_DAMAGE := 34.0
+const DOOR_RAM_COOLDOWN := 5.0
+const DOOR_RAM_STAMINA := 8.0
+const DOOR_RAM_RANGE := 2.6
+const DOOR_RAM_ALERT := 40.0
+const DOOR_RAM_BACKSTEP := 0.55
+const DOOR_RAM_BLOCK_HOLD := 12.0
+const DOOR_RAM_DINER_HATRED := 18.0
+# 暗门 (餐区通往东西暗区) 的耐久与门牌标记
+const SECRET_DOOR_HP := 100.0

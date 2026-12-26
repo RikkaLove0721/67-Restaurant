@@ -1,0 +1,1497 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>67餐厅 · 地图编辑器</title>
+<style>
+  :root { --bg:#0b1524; --panel:#111f33; --panel2:#16283f; --line:#243a56; --text:#e6eef6; --muted:#8aa0bb; --gold:#f0d99a; --accent:#3b82f6; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); overflow:hidden;
+    font-family:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Noto Sans SC",system-ui,sans-serif; }
+  #app { display:flex; flex-direction:column; height:100vh; }
+  header { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:8px 14px; background:#101c2f; border-bottom:1px solid var(--line); }
+  .brand { font-weight:800; font-size:17px; letter-spacing:1px; color:#fff; white-space:nowrap; }
+  .brand span { font-weight:500; font-size:12px; color:var(--gold); margin-left:6px; letter-spacing:1px; }
+  #mapName { background:#0c182a; border:1px solid #2a3f5d; color:var(--text); border-radius:6px; padding:5px 8px; font-size:12px; width:210px; font-family:inherit; }
+  .toolbar { display:flex; gap:6px; flex-wrap:wrap; margin-left:auto; align-items:center; }
+  .tb { cursor:pointer; background:#1a2c45; border:1px solid #2d4462; color:#dbe7f3; padding:6px 10px; border-radius:7px; font-size:12.5px; font-family:inherit; white-space:nowrap; }
+  .tb:hover { background:#223856; }
+  .tb.primary { background:#2f74bd; border-color:#4b93dd; color:#fff; }
+  .tb.primary:hover { background:#3a84d2; }
+  .tb.warn { background:#8a2f36; border-color:#c25660; color:#fff; }
+  .tb:disabled { opacity:.38; cursor:default; }
+  .chk { font-size:12.5px; color:#9fb4cd; display:flex; gap:4px; align-items:center; user-select:none; cursor:pointer; white-space:nowrap; }
+  main { flex:1; display:flex; min-height:0; }
+  aside { width:256px; flex:none; background:#0e1a2c; border-right:1px solid #22344c; padding:10px 10px 16px; overflow-y:auto; display:flex; flex-direction:column; gap:9px; }
+  aside h3 { margin:0 0 6px; font-size:12px; color:var(--gold); letter-spacing:2px; font-weight:700; }
+  .sec { background:var(--panel); border:1px solid #1f334d; border-radius:9px; padding:9px; }
+  .palgrid { display:grid; grid-template-columns:1fr 1fr; gap:5px; }
+  .pal { cursor:pointer; display:flex; align-items:center; gap:5px; background:var(--panel2); border:1px solid #263d59; color:#dbe7f3; border-radius:6px; padding:5px 6px; font-size:12px; text-align:left; font-family:inherit; }
+  .pal:hover { background:#1d3552; border-color:#3d628c; }
+  .dot { width:9px; height:9px; border-radius:50%; flex:none; display:inline-block; border:1px solid rgba(255,255,255,.35); }
+  .psel { width:100%; background:#0c182a; border:1px solid #2a3f5d; color:var(--text); border-radius:6px; padding:6px 6px; font-size:12.5px; font-family:inherit; }
+  .btnrow3 { display:grid; grid-template-columns:repeat(3,1fr); gap:5px; margin-top:6px; }
+  .sync { font-size:11.5px; color:var(--muted); margin-top:9px; line-height:1.55; word-break:break-all; }
+  .sync.ok { color:#6ee7b7; }
+  .sync.warn { color:#facc15; }
+  .sync.err { color:#fca5a5; }
+  .syncfile { font-size:11px; color:#7993b0; margin-top:3px; word-break:break-all; }
+  #stage { display:flex; flex-direction:column; flex:1; min-width:0; min-height:0; background:var(--bg); overflow:hidden; }
+  #canvasWrap { position:relative; flex:1; min-height:0; overflow:hidden; }
+  canvas { position:absolute; left:0; top:0; display:block; touch-action:none; }
+  #hud { display:flex; gap:6px; flex-wrap:wrap; padding:5px 12px; background:#0d1829; border-top:1px solid #1c2e46; font-size:12px; color:var(--muted); }
+  .hchip { background:rgba(12,24,42,.86); border:1px solid var(--line); border-radius:6px; padding:3px 8px; white-space:nowrap; }
+  #toast { position:absolute; left:50%; bottom:46px; transform:translateX(-50%) translateY(8px); background:#1a3a5e; border:1px solid #4b93dd; color:#fff; padding:7px 14px; border-radius:8px; font-size:13px; opacity:0; transition:.18s; pointer-events:none; white-space:nowrap; z-index:5; max-width:90%; overflow:hidden; text-overflow:ellipsis; }
+  #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+  #toast.bad { background:#6b232b; border-color:#c25660; }
+  .fld { display:flex; flex-direction:column; gap:3px; font-size:11.5px; color:var(--muted); margin-top:6px; }
+  .fld input { width:100%; background:#0c182a; border:1px solid #2a3f5d; color:var(--text); border-radius:5px; padding:5px 6px; font-size:12.5px; font-family:inherit; }
+  .fld input[type=color] { height:28px; padding:2px; }
+  .row2 { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  .prow { display:flex; align-items:center; gap:6px; font-size:13px; }
+  .prow .pid { margin-left:auto; font-size:10px; color:#5f7b9a; max-width:92px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .btnrow { display:flex; gap:6px; margin-top:9px; }
+  .mini { cursor:pointer; flex:1; background:#1a2c45; border:1px solid #2d4462; color:#dbe7f3; border-radius:6px; padding:6px; font-size:12px; font-family:inherit; white-space:nowrap; }
+  .mini:hover { background:#223856; }
+  .mini.danger { background:#3a1d22; border-color:#7a3540; color:#ffb4b4; }
+  .mini.warn { background:#8a2f36; border-color:#c25660; color:#fff; }
+  .mini.primary { background:#2f74bd; border-color:#4b93dd; color:#fff; }
+  .muted { color:#7993b0; font-size:12px; line-height:1.65; margin:4px 0 0; }
+  .tip { color:#7993b0; font-size:11.5px; line-height:1.6; margin:2px 0 0; }
+  .mask { position:fixed; inset:0; background:rgba(4,10,18,.66); display:flex; align-items:center; justify-content:center; z-index:50; }
+  .mask[hidden] { display:none; }
+  .modal { width:330px; background:#101d30; border:1px solid #2d4462; border-radius:12px; padding:16px 16px 14px; box-shadow:0 18px 50px rgba(0,0,0,.5); }
+  .modal h3 { margin:0 0 4px; font-size:14px; color:var(--gold); letter-spacing:2px; }
+  .radios { display:flex; gap:14px; margin-top:10px; font-size:12.5px; color:#dbe7f3; }
+  .radios label { display:flex; gap:4px; align-items:center; cursor:pointer; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="brand">67餐厅<span>地图编辑器</span></div>
+    <input id="mapName" type="text" title="当前项目名称（也是本地文件名）" spellcheck="false" maxlength="40">
+    <div class="toolbar">
+      <label class="chk"><input type="checkbox" id="snap"> 吸附 0.25m</label>
+      <label class="chk"><input type="checkbox" id="showGrid" checked> 网格</label>
+      <button class="tb" id="btnUndo" title="Ctrl+Z">撤销</button>
+      <button class="tb" id="btnRedo" title="Ctrl+Y / Ctrl+Shift+Z">重做</button>
+      <button class="tb" id="btnClear">清空</button>
+      <button class="tb" id="btnImport">导入 JSON</button>
+      <button class="tb primary" id="btnExportJson">导出 JSON</button>
+      <button class="tb" id="btnCopy">复制 JSON</button>
+      <button class="tb primary" id="btnExportPng">导出 PNG</button>
+      <input type="file" id="fileInput" accept=".json,application/json" hidden>
+    </div>
+  </header>
+  <main>
+    <aside>
+      <div class="sec">
+        <h3>项 目</h3>
+        <select id="projSelect" class="psel" title="切换项目"></select>
+        <div class="btnrow3">
+          <button class="mini" id="btnNewProj">新建</button>
+          <button class="mini" id="btnDupProj">复制</button>
+          <button class="mini danger" id="btnDelProj">删除</button>
+        </div>
+        <div class="sync" id="syncState">本地文件夹: 未绑定</div>
+        <div class="syncfile" id="syncFile"></div>
+        <div class="btnrow">
+          <button class="mini" id="btnBind">绑定项目文件夹</button>
+          <button class="mini" id="btnUnbind" hidden>解绑</button>
+        </div>
+        <p class="tip">绑定 tools/map_editor/projects 后, 每次改动自动写回该文件夹里的 JSON, 无需手动下载. 需用 Chrome 或 Edge 打开本地文件 (可用 打开地图编辑器.bat).</p>
+      </div>
+      <div class="sec">
+        <h3>区 域 / 墙 / 门</h3>
+        <div class="palgrid" id="palZone"></div>
+        <p class="tip">点击添加到画布中央, 拖动移动, 拖右下角手柄改大小; 墙默认横向, 选中后可点「横竖互换」转成竖向.</p>
+      </div>
+      <div class="sec">
+        <h3>物 件 / 标 记</h3>
+        <div class="palgrid" id="palItem"></div>
+        <p class="tip">道具刷新 / NPC 分布 / 行为逻辑之后再补, 这里先放位置标记.</p>
+      </div>
+      <div class="sec" id="props">
+        <h3>属 性</h3>
+        <div id="propsBody"></div>
+      </div>
+    </aside>
+    <section id="stage">
+      <div id="canvasWrap">
+        <canvas id="cv"></canvas>
+        <div id="toast"></div>
+      </div>
+      <div id="hud">
+        <span class="hchip" id="hudCoord">X 0.00 · Z 0.00</span>
+        <span class="hchip" id="hudCount">区域 0 · 物件 0</span>
+        <span class="hchip">拖动移动 · 拖右下角手柄缩放 · 双击改名 · Delete 删除 · 方向键微调 · Ctrl+Z 撤销</span>
+      </div>
+    </section>
+  </main>
+</div>
+<div id="modalMask" class="mask" hidden>
+  <div class="modal">
+    <h3>新 建 项 目</h3>
+    <label class="fld"><span>项目名称</span><input id="newProjName" type="text" maxlength="40" spellcheck="false"></label>
+    <div class="radios">
+      <label><input type="radio" name="newBase" value="blank" checked> 空白地图</label>
+      <label><input type="radio" name="newBase" value="copy"> 复制当前项目布局</label>
+    </div>
+    <div class="btnrow">
+      <button class="mini" id="newCancel">取消</button>
+      <button class="mini primary" id="newOk">创建</button>
+    </div>
+  </div>
+</div>
+<script>
+/* ============================================================
+   67餐厅 · 地图编辑器 v2 (项目制 + 本地文件夹自动写回)
+   坐标约定: X 向东(右)为正, Z 向南(下)为正, 北 = -Z(上), 1 格 = 1 米
+   项目结构: { id, name, updatedAt, file?, version, grid, bounds{minX,maxX,minZ,maxZ}, zones[], items[] }
+   未知的顶层扩展字段会被原样保留, 便于后续补充道具刷新点 / NPC 分布 / 行为逻辑等数据
+   ============================================================ */
+
+const FONT = '"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif';
+const STORE_KEY = 'r67_map_editor_v2';
+const LEGACY_KEY = 'r67_map_editor_v1';
+const IDB_NAME = 'r67_map_editor_fs_v1';
+const IDB_STORE = 'kv';
+const DIR_KEY = 'projects_dir';
+const BLANK_BOUNDS = { minX: -16, maxX: 16, minZ: -12, maxZ: 12 };
+
+const TYPES = {
+  zone:         { shape:'rect',   name:'区域 / 房间', color:'#2f74bd', alpha:0.18, text:'#8fc0f5', dashed:true },
+  wall:         { shape:'rect',   name:'墙',         color:'#9fb3c8', alpha:0.95, text:'#e8f1fb' },
+  door:         { shape:'rect',   name:'门',         color:'#7dd3fc', alpha:0.96, text:'#7dd3fc' },
+  /* 以下为旧版平面图沿用的类型, 保留渲染与兼容, 不再出现在调色板 */
+  reception:    { shape:'rect',   name:'前台柜台',   color:'#d9a441', alpha:0.96, text:'#18202e' },
+  pass:         { shape:'rect',   name:'出餐口',     color:'#e07b39', alpha:0.96, text:'#18202e' },
+  carpet:       { shape:'rect',   name:'红毯',       color:'#b03a44', alpha:0.45, text:'#e9a0a8', dashed:true },
+  table_round:  { shape:'circle', name:'圆桌',       color:'#f5efe2', stroke:'#c9a45a', text:'#2f74bd' },
+  table_square: { shape:'rect',   name:'方桌',       color:'#f5efe2', alpha:0.98, text:'#2f74bd' },
+  spawn:        { shape:'point',  name:'玩家出生点', color:'#34d399', glyph:'triangle' },
+  sign:         { shape:'point',  name:'指示牌',     color:'#facc15' },
+  plant:        { shape:'point',  name:'绿植',       color:'#4ade80' },
+  npc:          { shape:'point',  name:'NPC 点',     color:'#a78bfa' },
+  guard:        { shape:'point',  name:'警卫点',     color:'#f87171' },
+  item:         { shape:'point',  name:'道具点',     color:'#38bdf8' },
+  service:      { shape:'point',  name:'服务点',     color:'#fb923c' },
+  note:         { shape:'point',  name:'文字备注',   color:'#cbd5e1' }
+};
+
+const PALETTE = [
+  { group:'zones', type:'zone', name:'区域 / 房间' },
+  { group:'walls', type:'wall', name:'墙' },
+  { group:'zones', type:'door', name:'门' },
+  { group:'items', type:'table_round', name:'圆桌' },
+  { group:'items', type:'table_square', name:'方桌' },
+  { group:'items', type:'spawn', name:'玩家出生点' },
+  { group:'items', type:'npc', name:'NPC 点' },
+  { group:'items', type:'guard', name:'警卫点' },
+  { group:'items', type:'item', name:'道具点' },
+  { group:'items', type:'service', name:'服务点' },
+  { group:'items', type:'note', name:'文字备注' }
+];
+
+/* 内置项目 A: v0.4.1 当前餐厅平面图, 与 exports/current_map.json 数据一致 */
+const CURRENT_MAP = {
+  version: 1, grid: 1.0,
+  bounds: { minX: -9.0, maxX: 9.0, minZ: -11.5, maxZ: 12.0 },
+  zones: [
+    { id: "z_hall", type: "zone", label: "大厅", x: -8.0, z: -9.0, w: 16.0, h: 17.0, color: "#2f74bd", labelX: -7.85, labelZ: -3.6 },
+    { id: "z_porch", type: "zone", label: "门廊", x: -2.8, z: 8.0, w: 5.6, h: 3.65, color: "#64748b" },
+    { id: "z_reception", type: "zone", label: "前台区", x: 3.0, z: 3.9, w: 3.8, h: 2.1, color: "#d9a441", labelX: 3.05, labelZ: 2.72 },
+    { id: "z_kitchen", type: "zone", label: "后厨（示意）", x: -6.5, z: -11.5, w: 5.8, h: 2.5, color: "#e07b39" }
+  ],
+  items: [
+    { id: "i_carpet", type: "carpet", label: "红毯", x: 0.55, z: 0.3, w: 1.75, h: 14.4 },
+    { id: "i_table_01", type: "table_round", label: "01", x: -5.2, z: 2.2, r: 1.02 },
+    { id: "i_table_02", type: "table_round", label: "02", x: -1.7, z: 2.2, r: 1.02 },
+    { id: "i_table_03", type: "table_round", label: "03", x: 4.9, z: 1.4, r: 1.02 },
+    { id: "i_table_04", type: "table_round", label: "04", x: -5.2, z: -1.4, r: 1.02 },
+    { id: "i_table_05", type: "table_round", label: "05", x: -1.7, z: -1.4, r: 1.02 },
+    { id: "i_table_06", type: "table_round", label: "06", x: 4.9, z: -2.2, r: 1.02 },
+    { id: "i_table_07", type: "table_round", label: "07", x: -5.2, z: -5.0, r: 1.02 },
+    { id: "i_table_08", type: "table_round", label: "08", x: -1.7, z: -5.0, r: 1.02 },
+    { id: "i_table_09", type: "table_round", label: "09", x: 4.9, z: -5.8, r: 1.02 },
+    { id: "i_reception", type: "reception", label: "前台柜台", x: 3.4, z: 5.16, w: 3.0, h: 0.58 },
+    { id: "i_pass", type: "pass", label: "出餐口", x: -6.0, z: -8.21, w: 3.8, h: 0.52 },
+    { id: "i_door", type: "door", label: "自动玻璃门", x: -1.1, z: 7.96, w: 2.2, h: 0.28 },
+    { id: "i_backdoor", type: "door", label: "后厨门", x: -1.55, z: -9.08, w: 1.2, h: 0.24 },
+    { id: "i_sign", type: "sign", label: "指示牌", x: 2.42, z: 6.38 },
+    { id: "i_spawn", type: "spawn", label: "玩家出生点", x: 0.0, z: 11.25 },
+    { id: "i_pickup", type: "service", label: "取餐点", x: -2.55, z: -7.25 },
+    { id: "i_host", type: "npc", label: "接待员", x: 4.9, z: 4.62 },
+    { id: "i_plant_1", type: "plant", label: "", x: -7.2, z: 6.95 },
+    { id: "i_plant_2", type: "plant", label: "", x: 7.2, z: 7.05 },
+    { id: "i_plant_3", type: "plant", label: "", x: -7.25, z: -8.15 },
+    { id: "i_plant_4", type: "plant", label: "", x: 0.95, z: -8.25 }
+  ]
+};
+
+/* 内置项目 B: 新版区域示意图 (用户绘制; 其中 墙 归入 walls, 其余细条按命名改为普通区域) */
+const NEW_LAYOUT = {
+  version: 1, grid: 1.0,
+  bounds: { minX: -21, maxX: 30, minZ: -14, maxZ: 13 },
+  zones: [
+    { id: "z_zone_1", type: "zone", label: "殿堂、安保区", w: 15.6, h: 6.8, color: "#2f74bd", x: -2.5, z: -0.95 },
+    { id: "z_zone_2", type: "zone", label: "室外、玩家出生点", w: 28.85, h: 5.75, color: "#2f74bd", x: -8.92, z: 6.19 },
+    { id: "z_zone_3", type: "zone", label: "领导办公室", w: 5.88, h: 6.55, color: "#2f74bd", x: -8.78, z: -0.86 },
+    { id: "z_reception_1", type: "zone", label: "店长代理处", w: 0.34, h: 4.87, color: "#2f74bd", x: -2.74, z: 0.27, labelX: -2.6, labelZ: 0.35 },
+    { id: "z_reception_2", type: "zone", label: "警卫站岗点", w: 0.3, h: 4.21, color: "#2f74bd", x: 12.86, z: 0.27, labelX: 13.05, labelZ: 0.35 },
+    { id: "z_zone_4", type: "zone", label: "警卫后勤处", w: 6.64, h: 6.52, color: "#2f74bd", x: 13.42, z: -0.78 },
+    { id: "z_zone_5", type: "zone", label: "前台服务区", w: 16.23, h: 3.39, color: "#2f74bd", x: -2.78, z: -4.72 },
+    { id: "z_reception_3", type: "zone", label: "前台接待", w: 5.77, h: 0.6, color: "#2f74bd", x: 2.23, z: -4.49, labelX: 2.35, labelZ: -4.42 },
+    { id: "z_zone_6", type: "zone", label: "餐区A", w: 11.23, h: 11.43, color: "#2f74bd", x: -14.32, z: -12.94 },
+    { id: "z_zone_7", type: "zone", label: "餐区B", w: 12.35, h: 11.35, color: "#2f74bd", x: 13.6, z: -12.62 },
+    { id: "z_reception_4", type: "zone", label: "出餐口1", w: 0.25, h: 5.34, color: "#2f74bd", x: -3.12, z: -10.08, labelX: -2.9, labelZ: -9.9 },
+    { id: "z_reception_5", type: "zone", label: "出餐口2", w: 0.25, h: 4.9, color: "#2f74bd", x: 13.61, z: -10.04, labelX: 13.85, labelZ: -9.9 },
+    { id: "z_zone_8", type: "zone", label: "服务员后勤处", w: 15.57, h: 4.28, color: "#2f74bd", x: -2.73, z: -9.73, labelX: 0.6, labelZ: -7.2 },
+    { id: "z_zone_9", type: "zone", label: "厕所", w: 16.53, h: 2.27, color: "#2f74bd", x: -3.07, z: -12.67 },
+    { id: "z_zone_10", type: "zone", label: "隐藏暗区", w: 8.62, h: 7.93, color: "#2f74bd", x: -17.76, z: -2.3 },
+    { id: "z_zone_11", type: "zone", label: "隐藏暗区", w: 8.58, h: 7.9, color: "#2f74bd", x: 20.23, z: -2.14 }
+  ],
+  walls: [
+    { id: "w_1", type: "wall", label: "", x: -2.74, z: -9.88, w: 15.41, h: 0.25, color: "#9fb3c8" },
+    { id: "w_2", type: "wall", label: "", x: -8.97, z: -0.84, w: 0.25, h: 5.99, color: "#9fb3c8" },
+    { id: "w_3", type: "wall", label: "", x: -8.82, z: -1.25, w: 5.37, h: 0.4, color: "#9fb3c8" },
+    { id: "w_4", type: "wall", label: "", x: 19.99, z: -0.56, w: 0.31, h: 6.03, color: "#9fb3c8" }
+  ],
+  items: [
+    { id: "z_door_1", type: "door", label: "门", w: 3.68, h: 0.26, x: 3.65, z: 5.66 }
+  ]
+};
+
+const SEEDS = [
+  Object.assign({ id: 'seed_v041', name: '67餐厅 当前平面图 v0.4.1', file: '67餐厅 当前平面图 v0.4.1.json' }, CURRENT_MAP),
+  Object.assign({ id: 'new_layout_area_v1', name: '67餐厅 新版区域示意图', file: '67餐厅 新版区域示意图.json' }, NEW_LAYOUT)
+];
+
+/* ------------------------------------------------ 基础工具 */
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const round2 = (v) => Math.round(v * 100) / 100;
+const fmt = (v) => String(round2(v));
+const escAttr = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+function pad2(n) { return String(n).padStart(2, '0'); }
+function nowStr() {
+  const d = new Date();
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? '+' : '-';
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}${sign}${pad2(Math.floor(Math.abs(off) / 60))}:${pad2(Math.abs(off) % 60)}`;
+}
+function safeName(s) { return String(s || '67餐厅-项目').replace(/[\\/:*?"<>|\r\n]/g, '_').trim() || '67餐厅-项目'; }
+
+function hexRgb(h) {
+  h = String(h || '#2f74bd').replace('#', '');
+  if (h.length === 3) h = h.split('').map(c => c + c).join('');
+  return [parseInt(h.slice(0, 2), 16) || 0, parseInt(h.slice(2, 4), 16) || 0, parseInt(h.slice(4, 6), 16) || 0];
+}
+function rgba(h, a) { const c = hexRgb(h); return `rgba(${c[0]},${c[1]},${c[2]},${a})`; }
+function lighten(h, amt) {
+  const c = hexRgb(h); const f = v => Math.max(0, Math.min(255, Math.round(v + (255 - v) * amt)));
+  return `rgb(${f(c[0])},${f(c[1])},${f(c[2])})`;
+}
+function rr(c, x, y, w, h, r) {
+  const rad = Math.max(0, Math.min(r, Math.abs(w) / 2, Math.abs(h) / 2));
+  c.beginPath();
+  c.moveTo(x + rad, y);
+  c.arcTo(x + w, y, x + w, y + h, rad);
+  c.arcTo(x + w, y + h, x, y + h, rad);
+  c.arcTo(x, y + h, x, y, rad);
+  c.arcTo(x, y, x + w, y, rad);
+  c.closePath();
+}
+
+/* ------------------------------------------------ 状态 */
+const cv = document.getElementById('cv');
+const stage = document.getElementById('canvasWrap');
+let g = cv.getContext('2d');
+let dpr = 1, cssW = 900, cssH = 640;
+let view = { scale: 30, ox: 0, oy: 0 };
+let projects = [];
+let activeId = null;
+let seq = 1;
+let map = null;
+let sel = null;
+let drag = null;
+let history = [];
+let hIndex = -1;
+let snapOn = false;
+let showGrid = true;
+let addSeq = 0;
+let mouseWorld = { x: 0, z: 0 };
+
+/* ------------------------------------------------ 项目模型与持久化 */
+function newProjectId() { return 'p_' + Date.now().toString(36) + '_' + (seq++); }
+function projectPayload(p) {
+  const out = { version: 1, grid: 1 };
+  for (const k of Object.keys(p)) {
+    if (k === 'id' || k === 'file' || k === 'updatedAt' || k === 'name') continue;
+    out[k] = p[k];
+  }
+  if (!Array.isArray(out.walls)) out.walls = [];
+  return out;
+}
+function projectFileJSON(p) {
+  return Object.assign({ id: p.id, name: p.name, updatedAt: p.updatedAt || nowStr() }, projectPayload(p));
+}
+function saveLocal() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify({ projects, activeId, seq })); } catch (e) { /* 本地存储不可用时仅保留在内存 */ }
+}
+function normalizeProject(p) {
+  if (!Array.isArray(p.zones)) p.zones = [];
+  if (!Array.isArray(p.walls)) p.walls = [];
+  if (!Array.isArray(p.items)) p.items = [];
+  if (!p.bounds || !isFinite(p.bounds.minX) || !isFinite(p.bounds.maxX) || !isFinite(p.bounds.minZ) || !isFinite(p.bounds.maxZ)) {
+    p.bounds = clone(BLANK_BOUNDS);
+  }
+  if (p.id === undefined) p.id = newProjectId();
+  if (!p.name) p.name = '未命名项目';
+  return p;
+}
+function makeSeed(seed) {
+  const p = normalizeProject(clone(seed));
+  p.updatedAt = nowStr();
+  return p;
+}
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) {
+      const st = JSON.parse(raw);
+      if (st && Array.isArray(st.projects) && st.projects.length) {
+        projects = st.projects.map(normalizeProject);
+        activeId = st.activeId;
+        seq = st.seq || 1;
+        if (!projects.some(p => p.id === activeId)) activeId = projects[0].id;
+        map = projects.find(p => p.id === activeId);
+        return;
+      }
+    }
+  } catch (e) { /* 数据损坏时回退到内置项目 */ }
+  projects = SEEDS.map(makeSeed);
+  activeId = 'new_layout_area_v1';
+  seq = 1;
+  map = projects.find(p => p.id === activeId);
+  /* 旧版单地图自动保存迁移为一个项目 */
+  try {
+    const legacy = localStorage.getItem(LEGACY_KEY);
+    if (legacy) {
+      const d = JSON.parse(legacy);
+      if (d && Array.isArray(d.zones) && Array.isArray(d.items) && d.bounds) {
+        const payload = {};
+        for (const k of Object.keys(d)) { if (k === 'name') continue; payload[k] = d[k]; }
+        projects.push(Object.assign({ id: newProjectId(), name: (d.name || '旧版自动保存') + ' (旧)', updatedAt: nowStr(), file: null }, payload));
+      }
+    }
+  } catch (e) { /* 忽略旧数据 */ }
+  saveLocal();
+}
+
+function arrOf(kind) {
+  if (kind === 'zone') return map.zones;
+  if (kind === 'wall') return map.walls;
+  return map.items;
+}
+function findEl(kind, id) {
+  return arrOf(kind).find(e => e.id === id) || null;
+}
+function selEl() { return sel ? findEl(sel.kind, sel.id) : null; }
+function allEls() { return map.zones.concat(map.walls, map.items); }
+function typeOf(el) { return TYPES[el.type] || TYPES.zone; }
+
+/* ------------------------------------------------ 历史 (按当前项目) */
+function snapshot() { return JSON.stringify(projectPayload(map)); }
+function pushHistory(force, silent) {
+  const s = snapshot();
+  if (!force && history[hIndex] === s) return;
+  history = history.slice(0, hIndex + 1);
+  history.push(s);
+  if (history.length > 80) history.shift();
+  hIndex = history.length - 1;
+  updateHistoryButtons();
+  if (!silent) persist();
+}
+function applySnapshot(s) {
+  const d = JSON.parse(s);
+  for (const k of Object.keys(map)) {
+    if (k === 'id' || k === 'file' || k === 'updatedAt' || k === 'name') continue;
+    delete map[k];
+  }
+  Object.assign(map, d);
+  if (sel && !selEl()) sel = null;
+  renderProps(); draw(); updateHud();
+  persist();
+}
+function undo() { if (hIndex > 0) { hIndex--; applySnapshot(history[hIndex]); updateHistoryButtons(); } }
+function redo() { if (hIndex < history.length - 1) { hIndex++; applySnapshot(history[hIndex]); updateHistoryButtons(); } }
+function initHistory() { history = []; hIndex = -1; pushHistory(true, true); }
+function updateHistoryButtons() {
+  document.getElementById('btnUndo').disabled = hIndex <= 0;
+  document.getElementById('btnRedo').disabled = hIndex >= history.length - 1;
+}
+
+/* ------------------------------------------------ 本地文件夹自动写回 (File System Access API) */
+const FSA_OK = (typeof window.showDirectoryPicker === 'function') && window.isSecureContext !== false && ('indexedDB' in window);
+let dirHandle = null;
+let syncState = 'unbound';
+let diskError = false;
+let syncTimer = null;
+
+function idbOpen() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open(IDB_NAME, 1);
+    r.onupgradeneeded = () => { const db = r.result; if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE); };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+async function idbSet(key, val) {
+  const db = await idbOpen();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).put(val, key);
+    tx.oncomplete = () => res();
+    tx.onerror = () => rej(tx.error);
+  });
+}
+async function idbGet(key) {
+  const db = await idbOpen();
+  return new Promise((res, rej) => {
+    const rq = db.transaction(IDB_STORE).objectStore(IDB_STORE).get(key);
+    rq.onsuccess = () => res(rq.result);
+    rq.onerror = () => rej(rq.error);
+  });
+}
+async function idbDel(key) {
+  const db = await idbOpen();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).delete(key);
+    tx.oncomplete = () => res();
+    tx.onerror = () => rej(tx.error);
+  });
+}
+
+function desiredFileName(p) {
+  const used = new Set(projects.filter(x => x !== p && x.file).map(x => String(x.file).toLowerCase()));
+  const base = safeName(p.name);
+  let name = base + '.json';
+  let i = 2;
+  while (used.has(name.toLowerCase())) { name = `${base} (${i++}).json`; }
+  return name;
+}
+function touch() {
+  if (!map) return;
+  map.updatedAt = nowStr();
+}
+function persist() {
+  if (!map) return;
+  touch();
+  saveLocal();
+  scheduleDiskSync();
+  updateSyncUI();
+}
+function scheduleDiskSync() {
+  if (syncState !== 'ready' || !dirHandle) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(async () => {
+    const ok = await writeProjectToDisk(map);
+    diskError = !ok;
+    updateSyncUI();
+  }, 350);
+}
+async function writeProjectToDisk(p) {
+  if (syncState !== 'ready' || !dirHandle || !p) return false;
+  try {
+    const desired = desiredFileName(p);
+    if (p.file && p.file !== desired) {
+      try { await dirHandle.removeEntry(p.file); } catch (e) { /* 旧文件不存在时忽略 */ }
+    }
+    p.file = desired;
+    const fh = await dirHandle.getFileHandle(desired, { create: true });
+    const w = await fh.createWritable();
+    await w.write(JSON.stringify(projectFileJSON(p), null, 2));
+    await w.close();
+    return true;
+  } catch (e) {
+    console.warn('写回本地文件夹失败', e);
+    return false;
+  }
+}
+async function syncAllToDisk() {
+  if (!dirHandle) return false;
+  let ok = true;
+  for (const p of projects) {
+    const r = await writeProjectToDisk(p);
+    ok = ok && r;
+  }
+  return ok;
+}
+async function deleteProjectFile(p) {
+  if (syncState !== 'ready' || !dirHandle || !p || !p.file) return;
+  try { await dirHandle.removeEntry(p.file); } catch (e) { /* 文件不存在时忽略 */ }
+  p.file = null;
+}
+async function refreshDirState() {
+  if (!FSA_OK) { syncState = 'unavailable'; updateSyncUI(); return; }
+  try {
+    const h = await idbGet(DIR_KEY);
+    if (h) {
+      dirHandle = h;
+      let st = 'granted';
+      if (typeof h.queryPermission === 'function') st = await h.queryPermission({ mode: 'readwrite' });
+      if (st === 'granted') {
+        syncState = 'ready';
+        const ok = await syncAllToDisk();
+        diskError = !ok;
+      } else {
+        syncState = 'need-permission';
+      }
+    } else {
+      syncState = 'unbound';
+    }
+  } catch (e) {
+    console.warn('读取本地文件夹句柄失败', e);
+    syncState = dirHandle ? 'need-permission' : 'unbound';
+  }
+  updateSyncUI();
+}
+async function bindFolder() {
+  if (!FSA_OK) { toast('当前浏览器不支持直接写入本地文件夹, 请用 打开地图编辑器.bat 以 Chrome 或 Edge 打开', true); return; }
+  if (!dirHandle) {
+    try {
+      dirHandle = await window.showDirectoryPicker({ id: 'r67_map_projects', mode: 'readwrite' });
+    } catch (e) {
+      if (!e || e.name !== 'AbortError') toast('未绑定: ' + (e && e.message ? e.message : '选择失败'), true);
+      return;
+    }
+    try { await idbSet(DIR_KEY, dirHandle); } catch (e) { /* 句柄无法持久保存时仅本次会话有效 */ }
+  }
+  let perm = 'granted';
+  if (typeof dirHandle.requestPermission === 'function') perm = await dirHandle.requestPermission({ mode: 'readwrite' });
+  if (perm !== 'granted') {
+    syncState = 'need-permission'; updateSyncUI();
+    toast('未获得该文件夹的写入权限', true);
+    return;
+  }
+  syncState = 'ready';
+  const ok = await syncAllToDisk();
+  diskError = !ok;
+  updateSyncUI();
+  toast(ok ? `已绑定「${dirHandle.name}」, 项目改动会自动写回本地 JSON` : '已绑定, 但写入失败, 请检查文件夹权限', !ok);
+}
+async function unbindFolder() {
+  dirHandle = null;
+  syncState = FSA_OK ? 'unbound' : 'unavailable';
+  diskError = false;
+  try { await idbDel(DIR_KEY); } catch (e) { /* 忽略 */ }
+  updateSyncUI();
+  toast('已解绑本地文件夹 (已写出的文件不受影响)');
+}
+function updateSyncUI() {
+  const st = document.getElementById('syncState');
+  const fileEl = document.getElementById('syncFile');
+  const bind = document.getElementById('btnBind');
+  const unbind = document.getElementById('btnUnbind');
+  if (!st) return;
+  const dirName = dirHandle && dirHandle.name ? dirHandle.name : '';
+  if (syncState === 'ready') {
+    st.textContent = `本地文件夹: ${dirName} · ` + (diskError ? '写入失败' : '自动写回');
+    st.className = 'sync ' + (diskError ? 'err' : 'ok');
+    bind.hidden = true; unbind.hidden = false;
+    fileEl.textContent = map && map.file ? `当前文件: ${map.file}` : '当前文件: 待写入';
+  } else if (syncState === 'need-permission') {
+    st.textContent = `本地文件夹: ${dirName} · 需点击授权写入`;
+    st.className = 'sync warn';
+    bind.hidden = false; bind.textContent = '授权写入'; unbind.hidden = false;
+    fileEl.textContent = '';
+  } else if (syncState === 'unavailable') {
+    st.textContent = '本地文件夹: 当前浏览器不支持自动写回';
+    st.className = 'sync err';
+    bind.hidden = true; unbind.hidden = true;
+    fileEl.textContent = '请用 Chrome / Edge 打开本地文件 (打开地图编辑器.bat)';
+  } else {
+    st.textContent = '本地文件夹: 未绑定';
+    st.className = 'sync';
+    bind.hidden = false; bind.textContent = '绑定项目文件夹'; unbind.hidden = true;
+    fileEl.textContent = '';
+  }
+}
+
+/* ------------------------------------------------ 项目操作 */
+function uniqueName(base) {
+  const names = new Set(projects.map(p => p.name));
+  if (!names.has(base)) return base;
+  let i = 2;
+  while (names.has(`${base} ${i}`)) i++;
+  return `${base} ${i}`;
+}
+function selectProject(id) {
+  const p = projects.find(x => x.id === id);
+  if (!p) return;
+  activeId = id;
+  map = p;
+  sel = null; drag = null;
+  addSeq = 0;
+  mouseWorld = { x: 0, z: 0 };
+  const nameInput = document.getElementById('mapName');
+  nameInput.value = map.name;
+  const psel = document.getElementById('projSelect');
+  if (psel) psel.value = id;
+  resetConfirmButtons();
+  initHistory();
+  saveLocal();
+  updateProjectUI();
+  updateSyncUI();
+  renderProps();
+  updateHud();
+  draw();
+}
+function createProject(name, base) {
+  const id = newProjectId();
+  let data;
+  if (base === 'copy') data = clone(projectPayload(map));
+  else data = { version: 1, grid: 1.0, bounds: clone(BLANK_BOUNDS), zones: [], walls: [], items: [] };
+  const p = normalizeProject(Object.assign({ id, name: name || '新项目', updatedAt: nowStr(), file: null }, data));
+  projects.push(p);
+  selectProject(id);
+  scheduleDiskSync();
+  toast(`已创建项目「${p.name}」`);
+}
+function duplicateProject() {
+  const name = uniqueName(map.name + ' 副本');
+  const p = normalizeProject(Object.assign({ id: newProjectId(), name, updatedAt: nowStr(), file: null }, clone(projectPayload(map))));
+  projects.push(p);
+  selectProject(p.id);
+  scheduleDiskSync();
+  toast(`已复制为「${p.name}」`);
+}
+function deleteProject() {
+  if (projects.length <= 1) { toast('至少保留一个项目', true); return; }
+  const idx = projects.indexOf(map);
+  const gone = map;
+  projects.splice(idx, 1);
+  const next = projects[Math.min(idx, projects.length - 1)];
+  deleteProjectFile(gone);
+  saveLocal();
+  selectProject(next.id);
+  toast(`已删除项目「${gone.name}」`);
+}
+function updateProjectUI() {
+  const psel = document.getElementById('projSelect');
+  psel.innerHTML = '';
+  for (const p of projects) {
+    const o = document.createElement('option');
+    o.value = p.id; o.textContent = p.name;
+    psel.appendChild(o);
+  }
+  psel.value = activeId;
+  document.title = map.name + ' · 67餐厅地图编辑器';
+}
+function updateProjSelectLabel() {
+  const psel = document.getElementById('projSelect');
+  A: for (const o of psel.options) { if (o.value === activeId) { o.textContent = map.name; break A; } }
+  document.title = map.name + ' · 67餐厅地图编辑器';
+}
+
+/* ------------------------------------------------ 坐标换算 */
+function xs(x) { return view.ox + x * view.scale; }
+function ys(z) { return view.oy + z * view.scale; }
+function sw(d) { return d * view.scale; }
+function s2w(px, py) { return { x: (px - view.ox) / view.scale, z: (py - view.oy) / view.scale }; }
+function computeView(w, h) {
+  const b = map.bounds;
+  const spanX = b.maxX - b.minX, spanZ = b.maxZ - b.minZ;
+  const padX = 46, padTop = 38, padBottom = 30;
+  const availW = Math.max(80, w - padX * 2), availH = Math.max(80, h - padTop - padBottom);
+  const scale = Math.min(availW / spanX, availH / spanZ);
+  return {
+    scale,
+    ox: padX + (availW - spanX * scale) / 2 - b.minX * scale,
+    oy: padTop + (availH - spanZ * scale) / 2 - b.minZ * scale
+  };
+}
+
+/* ------------------------------------------------ 绘制辅助 */
+function drawChip(c, text, x, y, color, size, align) {
+  size = size || 12;
+  c.font = `700 ${size}px ${FONT}`;
+  const tw = c.measureText(text).width;
+  const w = tw + 10, h = size + 8;
+  const px = align === 'center' ? x - w / 2 : x;
+  c.fillStyle = 'rgba(11,21,36,0.84)';
+  rr(c, px, y, w, h, 4); c.fill();
+  c.fillStyle = color; c.textAlign = 'left'; c.textBaseline = 'middle';
+  c.fillText(text, px + 5, y + h / 2 + 1);
+  return { w, h };
+}
+
+function drawRectEl(c, el, zoneLike) {
+  const t = typeOf(el);
+  const x = xs(el.x), y = ys(el.z), w = Math.max(sw(el.w), 2), h = Math.max(sw(el.h), 2);
+  if (zoneLike) {
+    c.fillStyle = rgba(el.color || t.color, t.alpha === undefined ? 0.2 : t.alpha);
+    rr(c, x, y, w, h, 6); c.fill();
+    c.save();
+    c.setLineDash([7, 4]); c.strokeStyle = rgba(el.color || t.color, 0.95); c.lineWidth = 1.6;
+    rr(c, x, y, w, h, 6); c.stroke();
+    c.restore();
+    if (el.label && String(el.label).trim()) {
+      const lx = xs(el.labelX !== undefined ? el.labelX : el.x) + 8;
+      const ly = ys(el.labelZ !== undefined ? el.labelZ : el.z) + 6;
+      drawChip(c, el.label, lx, ly, lighten(el.color || t.color, 0.55), 12, 'left');
+    }
+    return;
+  }
+  if (el.type === 'wall') {
+    c.fillStyle = rgba(el.color || t.color, 0.95);
+    rr(c, x, y, w, h, 2); c.fill();
+    c.strokeStyle = 'rgba(240,248,255,0.85)'; c.lineWidth = 1;
+    rr(c, x, y, w, h, 2); c.stroke();
+    if (el.label && String(el.label).trim()) {
+      const vertical = el.h > el.w * 1.6;
+      if (vertical) drawChip(c, el.label, x + w + 5, y + 2, lighten(el.color || t.color, 0.4), 11, 'left');
+      else drawChip(c, el.label, x + 2, y - 22, lighten(el.color || t.color, 0.4), 11, 'left');
+    }
+    return;
+  }
+  if (el.type === 'reception' || el.type === 'pass') {
+    c.fillStyle = rgba(t.color, 0.96); rr(c, x, y, w, h, 4); c.fill();
+    c.strokeStyle = 'rgba(255,236,190,0.9)'; c.lineWidth = 1.5; rr(c, x, y, w, h, 4); c.stroke();
+    if (el.label && String(el.label).trim()) {
+      const vertical = el.h > el.w * 1.6 && el.w < 1.4;
+      const flat = el.h < 0.45 && el.w > el.h * 1.6;
+      if (vertical) {
+        drawChip(c, el.label, x + w + 5, y + 2, lighten(t.color, 0.35), 11, 'left');
+      } else if (flat) {
+        drawChip(c, el.label, x + 4, y - 22, lighten(t.color, 0.35), 11, 'left');
+      } else {
+        c.fillStyle = '#18202e'; c.font = `700 ${Math.min(15, Math.max(10, h * 0.55))}px ${FONT}`;
+        c.textAlign = 'center'; c.textBaseline = 'middle';
+        c.fillText(el.label, x + w / 2, y + h / 2 + 1);
+      }
+    }
+    return;
+  }
+  if (el.type === 'door') {
+    c.fillStyle = t.color; rr(c, x, y, w, Math.max(h, 5), 3); c.fill();
+    c.strokeStyle = 'rgba(230,248,255,0.95)'; c.lineWidth = 1; rr(c, x, y, w, Math.max(h, 5), 3); c.stroke();
+    if (el.label && String(el.label).trim()) {
+      const below = y + h + 24 < ys(map.bounds.maxZ) - 6;
+      drawChip(c, el.label, x + w / 2, below ? y + h + 4 : y - 22, t.color, 12, 'center');
+    }
+    return;
+  }
+  if (el.type === 'table_square') {
+    c.fillStyle = '#f5efe2'; rr(c, x, y, w, h, 5); c.fill();
+    c.strokeStyle = '#c9a45a'; c.lineWidth = 2; rr(c, x, y, w, h, 5); c.stroke();
+    if (el.label) {
+      c.fillStyle = '#2f74bd'; c.font = `800 14px ${FONT}`; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(el.label, x + w / 2, y + h / 2 + 1);
+    }
+  }
+}
+
+function drawCircleEl(c, el) {
+  const cx = xs(el.x), cy = ys(el.z), r = Math.max(sw(el.r), 4);
+  const ch = Math.max(sw(0.46), 3);
+  for (const side of [-1, 1]) {
+    const ccx = cx + side * sw(1.42);
+    c.fillStyle = '#b8625a'; rr(c, ccx - ch / 2, cy - ch / 2, ch, ch, 3); c.fill();
+    c.strokeStyle = '#f0d6a8'; c.lineWidth = 1; rr(c, ccx - ch / 2, cy - ch / 2, ch, ch, 3); c.stroke();
+  }
+  c.fillStyle = '#f5efe2'; c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = '#c9a45a'; c.lineWidth = 2.2; c.stroke();
+  if (r > 10) { c.strokeStyle = 'rgba(201,164,90,0.45)'; c.lineWidth = 1; c.beginPath(); c.arc(cx, cy, r - 4, 0, Math.PI * 2); c.stroke(); }
+  if (el.label && String(el.label).trim()) {
+    c.fillStyle = '#2f74bd'; c.font = `800 ${Math.max(10, Math.min(16, r * 0.55))}px ${FONT}`;
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText(String(el.label), cx, cy + 1);
+  }
+}
+
+function drawPointEl(c, el) {
+  const t = typeOf(el);
+  const px = xs(el.x), py = ys(el.z);
+  if (t.glyph === 'triangle') {
+    c.fillStyle = t.color; c.beginPath(); c.moveTo(px, py - 9); c.lineTo(px - 8, py + 7); c.lineTo(px + 8, py + 7); c.closePath(); c.fill();
+    c.strokeStyle = '#effffa'; c.lineWidth = 1.2; c.stroke();
+  } else {
+    c.fillStyle = t.color; c.beginPath(); c.arc(px, py, 5.5, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = '#f4f9ff'; c.lineWidth = 1.4; c.stroke();
+  }
+  if (el.label && String(el.label).trim()) {
+    if (t.glyph === 'triangle') drawChip(c, el.label, px, py - 28, '#cfe9ff', 11, 'center');
+    else drawChip(c, el.label, px + 8, py - 9, '#dfeaf6', 11, 'left');
+  }
+}
+
+function drawSelection(c, el) {
+  const t = typeOf(el);
+  let bx, by, bw, bh;
+  if (t.shape === 'rect') { bx = xs(el.x); by = ys(el.z); bw = sw(el.w); bh = sw(el.h); }
+  else if (t.shape === 'circle') { const r = sw(el.r); bx = xs(el.x) - r; by = ys(el.z) - r; bw = r * 2; bh = r * 2; }
+  else { bx = xs(el.x) - 9; by = ys(el.z) - 9; bw = 18; bh = 18; }
+  const pad = 4;
+  c.save(); c.setLineDash([6, 4]); c.strokeStyle = '#facc15'; c.lineWidth = 1.8;
+  rr(c, bx - pad, by - pad, bw + pad * 2, bh + pad * 2, 5); c.stroke(); c.restore();
+  if (t.shape === 'rect' || t.shape === 'circle') {
+    const hx = bx + bw + pad, hy = by + bh + pad;
+    c.fillStyle = '#facc15'; rr(c, hx - 5, hy - 5, 10, 10, 2); c.fill();
+    c.strokeStyle = '#0b1524'; c.lineWidth = 1.2; rr(c, hx - 5, hy - 5, 10, 10, 2); c.stroke();
+  }
+}
+
+/* 主画布与导出 PNG 共用的场景绘制 */
+function paintScene(c, v, W, H, opts) {
+  opts = opts || {};
+  g = c; view = v;
+  if (!opts.skipBg) {
+    c.clearRect(0, 0, W, H);
+    c.fillStyle = '#0b1524'; c.fillRect(0, 0, W, H);
+  }
+  const b = map.bounds;
+  const x0 = xs(b.minX), y0 = ys(b.minZ), x1 = xs(b.maxX), y1 = ys(b.maxZ);
+  const mw = x1 - x0, mh = y1 - y0;
+  c.fillStyle = '#101d30'; rr(c, x0, y0, mw, mh, 10); c.fill();
+  c.strokeStyle = '#22344d'; c.lineWidth = 1.5; rr(c, x0, y0, mw, mh, 10); c.stroke();
+
+  if (showGrid || opts.forceGrid) {
+    c.save(); rr(c, x0 + 1, y0 + 1, mw - 2, mh - 2, 8); c.clip();
+    c.lineWidth = 1;
+    for (let gx = Math.ceil(b.minX); gx <= Math.floor(b.maxX); gx++) {
+      c.strokeStyle = gx % 5 === 0 ? '#2a4263' : '#1b2e47';
+      c.beginPath(); c.moveTo(xs(gx), y0); c.lineTo(xs(gx), y1); c.stroke();
+    }
+    for (let gz = Math.ceil(b.minZ); gz <= Math.floor(b.maxZ); gz++) {
+      c.strokeStyle = gz % 5 === 0 ? '#2a4263' : '#1b2e47';
+      c.beginPath(); c.moveTo(x0, ys(gz)); c.lineTo(x1, ys(gz)); c.stroke();
+    }
+    c.restore();
+  }
+
+  // 刻度
+  c.fillStyle = '#7f97b5'; c.font = `12px ${FONT}`; c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+  const tickX = (span) => span > 60 ? 5 : 2;
+  for (let gx = Math.ceil(b.minX / tickX(b.maxX - b.minX)) * tickX(b.maxX - b.minX); gx <= b.maxX; gx += tickX(b.maxX - b.minX)) {
+    c.fillText(String(gx), xs(gx), y0 - 8);
+  }
+  c.textAlign = 'right'; c.textBaseline = 'middle';
+  for (let gz = Math.ceil(b.minZ / 2) * 2; gz <= b.maxZ; gz += 2) c.fillText(String(gz), x0 - 8, ys(gz));
+
+  // 指北针
+  const nx = x1 - 34, ny = y0 + 32;
+  c.strokeStyle = '#f0d99a'; c.fillStyle = '#f0d99a'; c.lineWidth = 2;
+  c.beginPath(); c.moveTo(nx, ny + 10); c.lineTo(nx, ny - 6); c.stroke();
+  c.beginPath(); c.moveTo(nx, ny - 16); c.lineTo(nx - 6, ny - 4); c.lineTo(nx + 6, ny - 4); c.closePath(); c.fill();
+  c.font = `700 12px ${FONT}`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('北', nx, ny + 20);
+
+  // 区域
+  for (const z of map.zones) drawRectEl(c, z, true);
+  // 墙
+  for (const w of (map.walls || [])) drawRectEl(c, w, false);
+  // 物件
+  for (const it of map.items) {
+    const t = typeOf(it);
+    if (t.shape === 'rect') drawRectEl(c, it, it.type === 'carpet');
+    else if (t.shape === 'circle') drawCircleEl(c, it);
+    else drawPointEl(c, it);
+  }
+  if (opts.selection && sel) {
+    const el = selEl();
+    if (el) drawSelection(c, el);
+  }
+}
+
+/* ------------------------------------------------ 主画布绘制与缩放 */
+function resizeCanvas() {
+  const r = stage.getBoundingClientRect();
+  dpr = window.devicePixelRatio || 1;
+  cssW = Math.max(200, Math.floor(r.width));
+  cssH = Math.max(160, Math.floor(r.height));
+  cv.width = Math.floor(cssW * dpr);
+  cv.height = Math.floor(cssH * dpr);
+  cv.style.width = cssW + 'px';
+  cv.style.height = cssH + 'px';
+}
+function draw() {
+  if (!map) return;
+  g = cv.getContext('2d');
+  const v = computeView(cssW, cssH);
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  paintScene(g, v, cssW, cssH, { selection: true });
+}
+function updateHud() {
+  document.getElementById('hudCoord').textContent = `X ${round2(mouseWorld.x).toFixed(2)} · Z ${round2(mouseWorld.z).toFixed(2)}`;
+  document.getElementById('hudCount').textContent = `区域 ${map.zones.length} · 墙 ${map.walls.length} · 物件 ${map.items.length}`;
+}
+
+/* ------------------------------------------------ 命中与编辑 */
+function hitTest(wx, wz) {
+  const test = (el) => {
+    const t = typeOf(el);
+    if (t.shape === 'point') return Math.hypot(wx - el.x, wz - el.z) <= 0.6;
+    if (t.shape === 'circle') return Math.hypot(wx - el.x, wz - el.z) <= el.r + 0.12;
+    const padX = el.type === 'wall' ? 0.22 : 0.12;
+    return wx >= el.x - padX && wx <= el.x + el.w + padX && wz >= el.z - padX && wz <= el.z + el.h + padX;
+  };
+  for (let i = map.items.length - 1; i >= 0; i--) if (test(map.items[i])) return { kind: 'item', id: map.items[i].id, el: map.items[i] };
+  for (let i = map.walls.length - 1; i >= 0; i--) if (test(map.walls[i])) return { kind: 'wall', id: map.walls[i].id, el: map.walls[i] };
+  for (let i = map.zones.length - 1; i >= 0; i--) if (test(map.zones[i])) return { kind: 'zone', id: map.zones[i].id, el: map.zones[i] };
+  return null;
+}
+function isResizable(el) { const s = typeOf(el).shape; return s === 'rect' || s === 'circle'; }
+function handleScreen(el) {
+  const t = typeOf(el);
+  if (t.shape === 'circle') { const r = sw(el.r); return { x: xs(el.x) + r + 4, y: ys(el.z) + r + 4 }; }
+  return { x: xs(el.x + el.w) + 4, y: ys(el.z + el.h) + 4 };
+}
+function snapNum(v) {
+  if (snapOn) return Math.round(v / 0.25) * 0.25;
+  return round2(v);
+}
+function growBounds() {
+  const b = map.bounds;
+  let minX = b.minX, maxX = b.maxX, minZ = b.minZ, maxZ = b.maxZ;
+  for (const el of allEls()) {
+    const t = typeOf(el);
+    let ax0 = el.x, ax1 = el.x, az0 = el.z, az1 = el.z;
+    if (t.shape === 'rect') { ax1 = el.x + el.w; az1 = el.z + el.h; }
+    else if (t.shape === 'circle') { ax0 = el.x - el.r; ax1 = el.x + el.r; az0 = el.z - el.r; az1 = el.z + el.r; }
+    minX = Math.min(minX, ax0 - 1); maxX = Math.max(maxX, ax1 + 1);
+    minZ = Math.min(minZ, az0 - 1); maxZ = Math.max(maxZ, az1 + 1);
+  }
+  b.minX = Math.min(b.minX, Math.floor(minX * 2) / 2);
+  b.maxX = Math.max(b.maxX, Math.ceil(maxX * 2) / 2);
+  b.minZ = Math.min(b.minZ, Math.floor(minZ * 2) / 2);
+  b.maxZ = Math.max(b.maxZ, Math.ceil(maxZ * 2) / 2);
+}
+
+function nextId(prefix, type) {
+  const ids = new Set(allEls().map(e => e.id));
+  let n = 1;
+  while (ids.has(`${prefix}_${type}_${n}`)) n++;
+  return `${prefix}_${type}_${n}`;
+}
+function nextTableNum() {
+  let max = 0;
+  for (const el of map.items) {
+    if ((el.type === 'table_round' || el.type === 'table_square') && /^\d+$/.test(String(el.label || ''))) {
+      max = Math.max(max, parseInt(el.label, 10));
+    }
+  }
+  return String(max + 1).padStart(2, '0');
+}
+function defaultProps(type) {
+  switch (type) {
+    case 'zone': return { label: '新区域', w: 5, h: 4, color: '#2f74bd' };
+    case 'wall': return { label: '', w: 8, h: 0.25, color: '#9fb3c8' };
+    case 'reception': return { label: '前台', w: 3, h: 0.6 };
+    case 'pass': return { label: '出餐口', w: 3, h: 0.6 };
+    case 'door': return { label: '门', w: 2, h: 0.3 };
+    case 'carpet': return { label: '红毯', w: 1.6, h: 8 };
+    case 'table_round': return { label: nextTableNum(), r: 1.02 };
+    case 'table_square': return { label: nextTableNum(), w: 1.6, h: 1.2 };
+    case 'spawn': return { label: '出生点' };
+    case 'sign': return { label: '指示牌' };
+    case 'plant': return { label: '' };
+    case 'npc': return { label: 'NPC' };
+    case 'guard': return { label: '警卫' };
+    case 'item': return { label: '道具点' };
+    case 'service': return { label: '服务点' };
+    case 'note': return { label: '备注' };
+    default: return { label: '物件' };
+  }
+}
+function addElement(type) {
+  const def = PALETTE.find(p => p.type === type);
+  if (!def) return;
+  const t = TYPES[type];
+  const kind = def.group === 'zones' ? 'zone' : (def.group === 'walls' ? 'wall' : 'item');
+  const prefix = kind === 'zone' ? 'z' : (kind === 'wall' ? 'w' : 'i');
+  const el = Object.assign({ id: nextId(prefix, type), type }, defaultProps(type));
+  const arr = arrOf(kind);
+  const b = map.bounds;
+  const jx = ((addSeq % 5) - 2) * 0.8, jz = ((addSeq % 3) - 1) * 0.8;
+  addSeq++;
+  const cx = (b.minX + b.maxX) / 2, cz = (b.minZ + b.maxZ) / 2;
+  if (t.shape === 'rect') { el.x = round2(cx - el.w / 2 + jx); el.z = round2(cz - el.h / 2 + jz); }
+  else { el.x = round2(cx + jx); el.z = round2(cz + jz); }
+  arr.push(el);
+  sel = { kind, id: el.id };
+  growBounds(); pushHistory(); renderProps(); draw(); updateHud();
+}
+function deleteSelected() {
+  if (!sel) return;
+  const arr = arrOf(sel.kind);
+  const i = arr.findIndex(e => e.id === sel.id);
+  if (i >= 0) arr.splice(i, 1);
+  sel = null;
+  pushHistory(); renderProps(); draw(); updateHud();
+}
+function duplicateSelected() {
+  const el = selEl();
+  if (!el) return;
+  const kind = sel.kind;
+  const prefix = kind === 'zone' ? 'z' : (kind === 'wall' ? 'w' : 'i');
+  const cp = clone(el);
+  cp.id = nextId(prefix, cp.type);
+  cp.x = round2(cp.x + 0.6); cp.z = round2(cp.z + 0.6);
+  if (cp.labelX !== undefined) { cp.labelX = round2(cp.labelX + 0.6); cp.labelZ = round2(cp.labelZ + 0.6); }
+  arrOf(kind).push(cp);
+  sel = { kind, id: cp.id };
+  growBounds(); pushHistory(); renderProps(); draw(); updateHud();
+}
+
+/* ------------------------------------------------ 指针交互 */
+function evXY(e) {
+  const r = cv.getBoundingClientRect();
+  return { px: e.clientX - r.left, py: e.clientY - r.top };
+}
+cv.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  const p = evXY(e);
+  const w = s2w(p.px, p.py);
+  const cur = selEl();
+  if (cur && isResizable(cur)) {
+    const h = handleScreen(cur);
+    if (Math.hypot(p.px - h.x, p.py - h.y) <= 11) {
+      drag = { kind: sel.kind, id: cur.id, mode: 'resize', start: clone(cur), pw: w };
+      try { cv.setPointerCapture(e.pointerId); } catch (err) { /* 合成事件无捕获目标 */ }
+      e.preventDefault();
+      return;
+    }
+  }
+  const hit = hitTest(w.x, w.z);
+  if (hit) {
+    sel = { kind: hit.kind, id: hit.id };
+    drag = { kind: hit.kind, id: hit.id, mode: 'move', start: clone(hit.el), pw: w };
+    renderProps(); draw();
+    try { cv.setPointerCapture(e.pointerId); } catch (err) { /* 合成事件无捕获目标 */ }
+    e.preventDefault();
+  } else if (sel) {
+    sel = null; renderProps(); draw();
+  }
+});
+cv.addEventListener('pointermove', (e) => {
+  const p = evXY(e);
+  const w = s2w(p.px, p.py);
+  mouseWorld = w;
+  updateHud();
+  if (!drag) {
+    let cur = 'default';
+    const ce = selEl();
+    if (ce && isResizable(ce) && Math.hypot(p.px - handleScreen(ce).x, p.py - handleScreen(ce).y) <= 11) cur = 'nwse-resize';
+    else if (hitTest(w.x, w.z)) cur = 'move';
+    cv.style.cursor = cur;
+    return;
+  }
+  const el = findEl(drag.kind, drag.id);
+  if (!el) return;
+  if (drag.mode === 'move') {
+    const nx = snapNum(drag.start.x + (w.x - drag.pw.x));
+    const nz = snapNum(drag.start.z + (w.z - drag.pw.z));
+    el.x = nx; el.z = nz;
+    if (drag.start.labelX !== undefined) {
+      el.labelX = round2(drag.start.labelX + (nx - drag.start.x));
+      el.labelZ = round2(drag.start.labelZ + (nz - drag.start.z));
+    }
+  } else {
+    const t = typeOf(el);
+    if (t.shape === 'rect') {
+      el.w = Math.max(0.25, snapNum(drag.start.w + (w.x - drag.pw.x)));
+      el.h = Math.max(0.25, snapNum(drag.start.h + (w.z - drag.pw.z)));
+    } else if (t.shape === 'circle') {
+      el.r = Math.max(0.3, snapNum(Math.hypot(w.x - el.x, w.z - el.z)));
+    }
+  }
+  syncPropInputs(el);
+  draw();
+});
+function endDrag() {
+  if (!drag) return;
+  drag = null;
+  growBounds();
+  pushHistory();
+  renderProps();
+  draw();
+}
+cv.addEventListener('pointerup', endDrag);
+cv.addEventListener('pointercancel', endDrag);
+cv.addEventListener('dblclick', (e) => {
+  const p = evXY(e);
+  const w = s2w(p.px, p.py);
+  const hit = hitTest(w.x, w.z);
+  if (!hit) return;
+  sel = { kind: hit.kind, id: hit.id };
+  renderProps(); draw();
+  const inp = document.querySelector('#propsBody input[data-key="label"]');
+  if (inp) { inp.focus(); inp.select(); }
+});
+
+/* ------------------------------------------------ 属性面板 */
+let syncInputs = [];
+function fieldNum(label, key, val) {
+  return `<label class="fld"><span>${label}</span><input class="num" type="number" step="0.05" data-key="${key}" value="${fmt(val)}"></label>`;
+}
+function renderProps() {
+  const box = document.getElementById('propsBody');
+  syncInputs = [];
+  const el = selEl();
+  if (!el) {
+    box.innerHTML = '<p class="muted">点选画布里的区域或物件可以改名称、坐标和尺寸。<br>空白处点一下取消选择。</p>';
+    return;
+  }
+  const t = typeOf(el);
+  let h = `<div class="prow"><span class="dot" style="background:${el.color || t.color}"></span><b>${t.name}</b><span class="pid" title="${escAttr(el.id)}">${escAttr(el.id)}</span></div>`;
+  h += `<label class="fld"><span>名称 / 编号</span><input type="text" data-key="label" value="${escAttr(el.label || '')}" spellcheck="false"></label>`;
+  h += `<div class="row2">${fieldNum('X', 'x', el.x)}${fieldNum('Z', 'z', el.z)}</div>`;
+  if (t.shape === 'rect') h += `<div class="row2">${fieldNum('宽 W', 'w', el.w)}${fieldNum('高 H', 'h', el.h)}</div>`;
+  if (t.shape === 'circle') h += fieldNum('半径 R', 'r', el.r);
+  if (el.type === 'zone' || el.type === 'wall') h += `<label class="fld"><span>填充色</span><input type="color" data-key="color" value="${el.color || t.color}"></label>`;
+  h += `<div class="btnrow"><button class="mini" data-act="dup">复制一份</button>`;
+  if (t.shape === 'rect') h += `<button class="mini" data-act="swap" title="宽高互换, 横向墙变竖向墙">横竖互换</button>`;
+  h += `<button class="mini danger" data-act="del">删除</button></div>`;
+  box.innerHTML = h;
+  box.querySelectorAll('input[data-key]').forEach(inp => {
+    const key = inp.dataset.key;
+    syncInputs.push(inp);
+    const apply = () => {
+      const now = selEl();
+      if (!now) return;
+      if (key === 'label' || key === 'color') now[key] = inp.value;
+      else {
+        const v = parseFloat(inp.value);
+        if (!isFinite(v)) return;
+        now[key] = (key === 'w' || key === 'h' || key === 'r') ? Math.max(0.05, v) : v;
+      }
+      draw();
+    };
+    inp.addEventListener('input', apply);
+    inp.addEventListener('change', () => { apply(); pushHistory(); updateHud(); });
+  });
+  box.querySelector('[data-act="dup"]').addEventListener('click', duplicateSelected);
+  box.querySelector('[data-act="del"]').addEventListener('click', deleteSelected);
+  const swapBtn = box.querySelector('[data-act="swap"]');
+  if (swapBtn) swapBtn.addEventListener('click', () => {
+    const now = selEl();
+    if (!now) return;
+    const tmp = now.w; now.w = now.h; now.h = tmp;
+    growBounds(); pushHistory(); renderProps(); draw(); updateHud();
+  });
+}
+function syncPropInputs(el) {
+  for (const inp of syncInputs) {
+    if (document.activeElement === inp) continue;
+    const k = inp.dataset.key;
+    if (typeof el[k] === 'number') inp.value = fmt(el[k]);
+  }
+}
+
+/* ------------------------------------------------ 导出 / 导入 */
+function exportData() { return projectFileJSON(map); }
+function download(name, blob) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+}
+function exportJSON() {
+  const data = exportData();
+  download(safeName(map.name) + '.json', new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  toast('已导出 JSON');
+}
+function copyJSON() {
+  const text = JSON.stringify(exportData(), null, 2);
+  const fallback = () => {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.left = '-9999px';
+    document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    ta.remove();
+    toast(ok ? '已复制 JSON 到剪贴板' : '复制失败，请改用导出 JSON', !ok);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => toast('已复制 JSON 到剪贴板'), fallback);
+  } else fallback();
+}
+function drawLegend(c, x, y) {
+  c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+  c.fillStyle = '#f0d99a'; c.font = `700 20px ${FONT}`; c.fillText('图 例', x, y + 18);
+  c.strokeStyle = '#465c78'; c.lineWidth = 1;
+  c.beginPath(); c.moveTo(x, y + 32); c.lineTo(x + 240, y + 32); c.stroke();
+  const rows = [
+    ['zone', '区域（大厅 / 包间等）', 'dash'],
+    ['carpet', '红毯', 'rect'],
+    ['table_round', '圆桌（两位椅）', 'circle'],
+    ['table_square', '方桌', 'rect'],
+    ['reception', '前台柜台 / 墙', 'rect'],
+    ['pass', '出餐口', 'rect'],
+    ['door', '门', 'rect'],
+    ['spawn', '玩家出生点', 'circle'],
+    ['sign', '指示牌', 'circle'],
+    ['npc', '接待员 / NPC', 'circle'],
+    ['guard', '警卫点', 'circle'],
+    ['item', '道具点', 'circle'],
+    ['service', '服务点', 'circle'],
+    ['plant', '绿植', 'circle']
+  ];
+  let ly = y + 46;
+  for (const row of rows) {
+    const col = TYPES[row[0]].color;
+    if (row[2] === 'circle') {
+      c.fillStyle = col; c.beginPath(); c.arc(x + 8, ly + 8, 7, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = '#eef6ff'; c.lineWidth = 1; c.stroke();
+    } else if (row[2] === 'dash') {
+      c.save(); c.setLineDash([4, 3]); c.strokeStyle = col; c.lineWidth = 1.6;
+      rr(c, x, ly, 17, 16, 3); c.stroke(); c.restore();
+    } else {
+      c.fillStyle = col; rr(c, x, ly, 17, 16, 3); c.fill();
+    }
+    c.fillStyle = '#e6eef6'; c.font = `14px ${FONT}`; c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+    c.fillText(row[1], x + 26, ly + 13);
+    ly += 26;
+  }
+  ly += 8;
+  c.strokeStyle = '#465c78'; c.beginPath(); c.moveTo(x, ly); c.lineTo(x + 240, ly); c.stroke();
+  ly += 22;
+  c.fillStyle = '#f0d99a'; c.font = `700 15px ${FONT}`; c.fillText('坐标约定', x, ly);
+  ly += 22;
+  c.fillStyle = '#8aa0bb'; c.font = `13px ${FONT}`;
+  const notes = [
+    'X 向右（东）为正，Z 向下（南）为正',
+    '北 = −Z（向上），1 格 = 1 米',
+    '原点 (0,0) 为世界坐标原点',
+    '在 tools/map_editor/index.html 可继续编辑'
+  ];
+  for (const n of notes) { c.fillText(n, x, ly); ly += 21; }
+}
+function exportPNG() {
+  const S = 50, OX = 86, OY = 138;
+  const b = map.bounds;
+  const spanX = b.maxX - b.minX, spanZ = b.maxZ - b.minZ;
+  const W = Math.round(OX + spanX * S + 306);
+  const H = Math.round(OY + spanZ * S + 78);
+  const oc = document.createElement('canvas');
+  oc.width = W; oc.height = H;
+  const c = oc.getContext('2d');
+  c.fillStyle = '#0b1524'; c.fillRect(0, 0, W, H);
+  c.fillStyle = '#e6eef6'; c.font = `800 36px ${FONT}`; c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+  c.fillText('67餐厅 · 平面图', OX, 60);
+  c.fillStyle = '#8aa0bb'; c.font = `15px ${FONT}`;
+  c.fillText(`${map.name || ''}  ｜  1 格 = 1 米  ｜  上北（−Z）· 右东（+X）`, OX, 92);
+  paintScene(c, { scale: S, ox: OX - b.minX * S, oy: OY - b.minZ * S }, W, H, { forceGrid: true, skipBg: true });
+  drawLegend(c, OX + spanX * S + 28, OY - 2);
+  c.fillStyle = '#647a94'; c.font = `13px ${FONT}`; c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+  c.fillText('67餐厅 · 地图编辑器导出', OX, H - 28);
+  oc.toBlob((blob) => {
+    if (!blob) { toast('导出 PNG 失败', true); return; }
+    download(safeName(map.name) + '.png', blob);
+    toast('已导出 PNG');
+  }, 'image/png');
+}
+function handleImportFile(f) {
+  const rd = new FileReader();
+  rd.onload = () => {
+    try {
+      const d = JSON.parse(String(rd.result));
+      if (!d || !Array.isArray(d.zones) || !Array.isArray(d.items)) throw new Error('缺少 zones / items');
+      const payload = {};
+      for (const k of Object.keys(d)) {
+        if (k === 'id' || k === 'file' || k === 'updatedAt' || k === 'name') continue;
+        payload[k] = d[k];
+      }
+      if (!payload.bounds || !isFinite(payload.bounds.minX) || !isFinite(payload.bounds.maxX) || !isFinite(payload.bounds.minZ) || !isFinite(payload.bounds.maxZ)) {
+        payload.bounds = clone(BLANK_BOUNDS);
+      }
+      if (!payload.version) payload.version = 1;
+      if (!payload.grid) payload.grid = 1;
+      const id = newProjectId();
+      const name = uniqueName(d.name || '导入的项目');
+      const p = normalizeProject(Object.assign({ id, name, updatedAt: nowStr(), file: null }, payload));
+      let n = 1;
+      for (const el of p.zones.concat(p.walls, p.items)) if (!el.id) el.id = 'u_' + (n++);
+      projects.push(p);
+      selectProject(id);
+      growBounds();
+      scheduleDiskSync();
+      draw();
+      toast(`已导入为新项目「${name}」`);
+    } catch (err) {
+      toast('导入失败：' + (err && err.message ? err.message : 'JSON 无法解析'), true);
+    }
+  };
+  rd.readAsText(f);
+}
+
+/* ------------------------------------------------ 顶栏按钮 / 面板 */
+let toastTimer = null;
+function toast(msg, bad) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.toggle('bad', !!bad);
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+}
+const confirmResets = [];
+function armConfirm(btn, label, warnLabel, action) {
+  let armed = false, timer = null;
+  const reset = () => { armed = false; clearTimeout(timer); btn.textContent = label; btn.classList.remove('warn'); };
+  confirmResets.push(reset);
+  btn.addEventListener('click', () => {
+    if (!armed) {
+      armed = true; btn.textContent = warnLabel; btn.classList.add('warn');
+      clearTimeout(timer);
+      timer = setTimeout(reset, 3000);
+      return;
+    }
+    reset();
+    action();
+  });
+}
+function resetConfirmButtons() { for (const r of confirmResets) r(); }
+
+function buildPalette() {
+  const zBox = document.getElementById('palZone');
+  const iBox = document.getElementById('palItem');
+  for (const p of PALETTE) {
+    const t = TYPES[p.type];
+    const b = document.createElement('button');
+    b.className = 'pal';
+    b.type = 'button';
+    b.title = '添加到画布中央';
+    b.innerHTML = `<span class="dot" style="background:${t.color}"></span><span>${p.name}</span>`;
+    b.addEventListener('click', () => addElement(p.type));
+    ((p.group === 'zones' || p.group === 'walls') ? zBox : iBox).appendChild(b);
+  }
+}
+
+/* 新建项目弹窗 */
+const modalMask = document.getElementById('modalMask');
+const newProjName = document.getElementById('newProjName');
+function openNewModal() {
+  newProjName.value = uniqueName('新项目');
+  const blank = document.querySelector('input[name="newBase"][value="blank"]');
+  if (blank) blank.checked = true;
+  modalMask.hidden = false;
+  setTimeout(() => { newProjName.focus(); newProjName.select(); }, 0);
+}
+function closeNewModal() { modalMask.hidden = true; }
+function confirmNewModal() {
+  const name = newProjName.value.trim() || uniqueName('新项目');
+  const checked = document.querySelector('input[name="newBase"]:checked');
+  const base = checked ? checked.value : 'blank';
+  closeNewModal();
+  createProject(name, base);
+}
+
+function bindUI() {
+  const mapNameInput = document.getElementById('mapName');
+  mapNameInput.value = map.name;
+  mapNameInput.addEventListener('input', () => {
+    map.name = mapNameInput.value;
+    updateProjSelectLabel();
+    saveLocal();
+  });
+  mapNameInput.addEventListener('change', () => {
+    let v = mapNameInput.value.trim();
+    if (!v) v = '未命名项目';
+    map.name = v;
+    mapNameInput.value = v;
+    touch();
+    saveLocal();
+    updateProjectUI();
+    scheduleDiskSync();
+    updateSyncUI();
+    toast(`项目已改名为「${v}」`);
+  });
+
+  document.getElementById('snap').addEventListener('change', (e) => { snapOn = e.target.checked; });
+  document.getElementById('showGrid').addEventListener('change', (e) => { showGrid = e.target.checked; draw(); });
+  document.getElementById('btnUndo').addEventListener('click', undo);
+  document.getElementById('btnRedo').addEventListener('click', redo);
+  document.getElementById('btnExportJson').addEventListener('click', exportJSON);
+  document.getElementById('btnCopy').addEventListener('click', copyJSON);
+  document.getElementById('btnExportPng').addEventListener('click', exportPNG);
+
+  const fileInput = document.getElementById('fileInput');
+  document.getElementById('btnImport').addEventListener('click', () => { fileInput.value = ''; fileInput.click(); });
+  fileInput.addEventListener('change', () => { if (fileInput.files && fileInput.files[0]) handleImportFile(fileInput.files[0]); });
+
+  armConfirm(document.getElementById('btnClear'), '清空', '再点一次确认清空', () => {
+    map.zones = []; map.items = []; sel = null; drag = null;
+    pushHistory(); renderProps(); draw(); updateHud(); toast('画布已清空，可撤销恢复');
+  });
+
+  /* 项目区 */
+  const projSelect = document.getElementById('projSelect');
+  projSelect.addEventListener('change', () => selectProject(projSelect.value));
+  document.getElementById('btnNewProj').addEventListener('click', openNewModal);
+  document.getElementById('btnDupProj').addEventListener('click', duplicateProject);
+  armConfirm(document.getElementById('btnDelProj'), '删除', '再点一次确认', deleteProject);
+  document.getElementById('btnBind').addEventListener('click', bindFolder);
+  document.getElementById('btnUnbind').addEventListener('click', unbindFolder);
+
+  /* 新建弹窗 */
+  document.getElementById('newCancel').addEventListener('click', closeNewModal);
+  document.getElementById('newOk').addEventListener('click', confirmNewModal);
+  newProjName.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); confirmNewModal(); } });
+  modalMask.addEventListener('click', (e) => { if (e.target === modalMask) closeNewModal(); });
+
+  window.addEventListener('keydown', (e) => {
+    if (!modalMask.hidden) {
+      if (e.key === 'Escape') closeNewModal();
+      return;
+    }
+    const tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    const k = e.key;
+    if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
+    if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
+    if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'd') { e.preventDefault(); duplicateSelected(); return; }
+    if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); deleteSelected(); return; }
+    if (k === 'Escape') { sel = null; renderProps(); draw(); return; }
+    if (k.indexOf('Arrow') === 0) {
+      const el = selEl();
+      if (!el) return;
+      e.preventDefault();
+      const step = e.shiftKey ? 0.05 : 0.25;
+      let dx = 0, dz = 0;
+      if (k === 'ArrowLeft') dx = -step; else if (k === 'ArrowRight') dx = step;
+      else if (k === 'ArrowUp') dz = -step; else if (k === 'ArrowDown') dz = step;
+      el.x = round2(el.x + dx); el.z = round2(el.z + dz);
+      if (el.labelX !== undefined) { el.labelX = round2(el.labelX + dx); el.labelZ = round2(el.labelZ + dz); }
+      growBounds(); pushHistory(); syncPropInputs(el); draw(); updateHud();
+    }
+  });
+}
+
+/* ------------------------------------------------ 启动 */
+loadState();
+buildPalette();
+bindUI();
+resizeCanvas();
+initHistory();
+updateProjectUI();
+updateSyncUI();
+renderProps();
+updateHud();
+draw();
+refreshDirState();
+if (window.ResizeObserver) {
+  new ResizeObserver(() => { resizeCanvas(); draw(); }).observe(stage);
+} else {
+  window.addEventListener('resize', () => { resizeCanvas(); draw(); });
+}
+window.addEventListener('resize', () => { resizeCanvas(); draw(); });
+</script>
+</body>
+</html>
